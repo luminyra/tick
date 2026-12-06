@@ -128,7 +128,7 @@ Each job owns one scheduling goroutine and timer. The next deadline is computed 
 
 Calendar schedules search up to five years for a matching wall-clock time. `Next` returns an instant strictly after its argument, or the zero time when the schedule is exhausted. In a spring-forward gap, missed matches run once at the clock change. For example, a New York 02:30 job runs at 03:00 that morning. In a fall-back fold only the first occurrence runs. Fixed intervals measure elapsed time across both changes.
 
-`Start(ctx)` uses the context for startup. `Shutdown(ctx)` stops new triggers and drains active runs. When the shutdown context ends it cancels outstanding work and returns an error. `Close()` cancels immediately and waits for jobs to return. `Wait()` stays blocked after the last `Once` until shutdown completes. An application using `srv` can register `srv.Serve("jobs", &sched)`. See the [service lifecycle example](examples/withsrv/main.go).
+`Start(ctx)` uses the context for startup. `Shutdown(ctx)` stops new triggers and drains active runs. When the shutdown context ends it cancels outstanding work and returns an error. `Close()` cancels immediately and waits for jobs to return. `Wait()` stays blocked after the last `Once` until shutdown completes. `Run(ctx)` drains gracefully when its context ends. Set a job timeout or call `Shutdown` with a deadline if a job may wait indefinitely for cancellation. An application using `srv` can register `srv.Serve("jobs", &sched)`. See the [service lifecycle example](examples/withsrv/main.go).
 
 ## API at a glance
 

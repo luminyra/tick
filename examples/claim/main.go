@@ -41,6 +41,8 @@ func main() {
 	store := &claims{expires: make(map[string]time.Time)}
 	// Both replicas use the same wall-clock schedule.
 	rule := tick.MustParse("* * * * * *")
+	ran := make(chan struct{})
+	markRun := sync.OnceFunc(func() { close(ran) })
 	skipped := make(chan string, 1)
 	for _, replica := range []string{"east", "west"} {
 		sched := &tick.Scheduler{
@@ -59,6 +61,7 @@ func main() {
 			Schedule: rule,
 			Run: func(context.Context) error {
 				fmt.Println(replica, "ran billing")
+				markRun()
 				return nil
 			},
 		})
@@ -67,5 +70,6 @@ func main() {
 		}
 		defer sched.Close()
 	}
+	<-ran
 	fmt.Println(<-skipped, "skipped the claimed run")
 }
