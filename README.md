@@ -110,7 +110,9 @@ Cron fields are minute, hour, day of month, month and weekday, optionally preced
 | `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. Further occurrences report `Overlapped` while the slot is occupied |
 | `tick.Concurrent` | Admit another run |
 
-Set `Scheduler.MaxConcurrent` to share a limit across jobs. Waiting for a slot counts toward overlap. `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
+Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7.5. While slots are available, a slow claim follows the job's chosen overlap policy.
+
+`Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
 
 <p align="center">
   <a href="https://images.luminyra.dev/luminyra/github/tick/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/tick/demo.webp" alt="The export starts at 20 ms. At 40 ms the next occurrence reports Overlapped, then the original run reports Succeeded." width="760"></a>
@@ -120,7 +122,11 @@ Set `Scheduler.MaxConcurrent` to share a limit across jobs. Waiting for a slot c
 
 Set `Scheduler.Claimer` to an implementation shared by the replicas. It must atomically claim the key until at least the supplied expiry. The key is the job name, an `@`, and the scheduled instant in UTC RFC 3339 format, including fractional seconds when present. For example, two replicas running `billing` at midnight on December 7 both claim `billing@2026-12-07T00:00:00Z`.
 
-The supplied expiry is the next planned time, or 24 hours after the final occurrence. Keep the claim after the winner completes. A store can retain it longer to cover replica clock skew or delayed queue admission. A losing replica reports `ClaimedElsewhere`. A claim error reports `Failed` and the job does not run. Choose a common wall-clock schedule or the same `Once` instant on all replicas. Each `Every` schedule takes its initial phase from its own scheduler's start. See the [two-replica example](examples/claim/main.go).
+Each occurrence has a fixed claim deadline, the immediate successor of its scheduled time or 24 hours after its final firing. A late replica and a queued run use the same deadline as an on-time replica. The store must check its own clock in the same atomic operation that records the claim and reject requests at or past that deadline. Retain successful claims until at least the deadline, even if the job finishes sooner.
+
+An expired window or a storage error reports `Failed` and skips the job. A losing replica reports `ClaimedElsewhere`. If shutdown interrupts a claim and the store returns the cancellation error, the outcome is `Canceled`.
+
+Choose a common wall-clock schedule or the same `Once` instant on all replicas. Each `Every` schedule takes its initial phase from its own scheduler's start. See the [two-replica example](examples/claim/main.go).
 
 ### Observe outcomes and enrich logs
 
@@ -130,7 +136,7 @@ logger := slog.New(obs.NewHandler(slog.NewJSONHandler(os.Stdout, nil), tick.LogA
 logger.InfoContext(ctx, "report published")
 ```
 
-Inside a job, records carry `job`, `scheduled` and `run` attributes. Set `Scheduler.Observe` to collect events with scheduled and actual start times, duration, outcome and error. Observers run synchronously and may be called concurrently, so keep them quick and protect shared state. Without an observer, failures and timeouts go to `Scheduler.Logger` or `slog.Default()`.
+Inside a job, records carry `job`, `scheduled` and `run` attributes. Set `Scheduler.Observe` to collect events with scheduled and actual start times, duration, outcome and error. Use `Event.Job` and `Event.Scheduled` as the authoritative identity. Structured run errors include a `tick` log group with both fields. The flat keys follow the usual `errs` precedence and can contain the underlying operation’s attributes. Observers run synchronously and may be called concurrently, so keep them quick and protect shared state. Without an observer, failures and timeouts go to `Scheduler.Logger` or `slog.Default()`.
 
 ## How it works
 

@@ -230,19 +230,19 @@ func LogAttrs(ctx context.Context) []slog.Attr
 依次执行：
 
 1. 重叠检查：按 `Overlap` 决定运行、排队或发出 `Overlapped`。
-2. 认领：设置了 `Claimer` 时调用 `Claim`。未认领发出 `ClaimedElsewhere`；出错记为 `Failed` 且不运行任务（宁可少跑，不重复跑）。
-3. 并发上限：`MaxConcurrent > 0` 时从 `conc.Semaphore` 获取名额。
+2. 认领：设置了 `Claimer` 时调用 `Claim`。其他副本已认领时发出 `ClaimedElsewhere`。认领窗口已关闭或存储出错时记为 `Failed` 并跳过任务。认领因调度器关闭而取消时记为 `Canceled`。
+3. 并发上限：`MaxConcurrent > 0` 时从 `conc.Semaphore` 获取名额。每个任务最多有一次运行等待名额，等待期间错过的触发合并，恢复后从当前时间计算下一次。
 4. 运行：在 `conc.Run` 中调用 `Run`，外层套 `resil.Timeout`，ctx 带上 `LogAttrs` 所需的运行信息。
 5. 结果：panic 和 Goexit 转成 errs 错误；调用 `Observe`；未设置 `Observe` 时，失败通过 `Logger` 记录。
 
 ### 认领 key
 
-key 为 `任务名@计划时间（UTC，RFC 3339）`，按单次运行认领，运行结束后不释放，只等过期。`expires` 取下一次计划时间，没有下一次时取计划时间加 24 小时。
+key 为 `任务名@计划时间（UTC，RFC 3339）`，按单次运行认领，运行结束后不释放，只等过期。`expires` 固定为 `Next(本次计划时间)`，没有下一次时取计划时间加 24 小时。迟醒或排队不会延长窗口。存储必须在原子写入中使用自己的时钟检查 `now < expires`；窗口已关闭时返回错误。
 
 不按任务名加锁再解锁：副本时钟存在偏差时，A 跑完解锁后，时钟慢的 B 才唤醒，仍能拿到锁，同一次运行被执行两遍。按单次运行认领没有这个问题，实现也更简单：
 
-- Redis：`SET key 1 NX PXAT expires`。
-- Postgres：`INSERT ... ON CONFLICT DO NOTHING`，定期清理过期记录。
+- Redis：在一次原子操作中读取服务端时间、检查窗口，成功后执行 `SET key 1 NX PXAT expires`。
+- Postgres：在原子认领操作中检查数据库时钟，窗口内使用 `INSERT ... ON CONFLICT DO NOTHING`，定期清理过期记录。
 
 ### 生命周期
 
