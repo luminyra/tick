@@ -151,7 +151,8 @@ func TestClaimBeforeAdmission(t *testing.T) {
 			return true, nil
 		})
 		job := Job{Name: "waiting", Run: func(context.Context) error { t.Error("ran without a slot"); return nil }}
-		go s.execute(ctx, job, scheduled, next, slots)
+		loop := jobLoop{ctx: ctx, job: job, scheduler: &s, slots: slots}
+		go loop.execute(occurrence{scheduled: scheduled, next: next})
 		synctest.Wait()
 		if !claimed {
 			t.Fatal("semaphore wait prevented claim")
@@ -205,7 +206,8 @@ func TestCancelDuringClaim(t *testing.T) {
 		var result Event
 		s.Observe = func(e Event) { result = e }
 		job := Job{Name: "canceled", Run: func(context.Context) error { t.Error("ran after cancellation"); return nil }}
-		s.execute(ctx, job, time.Now(), time.Time{}, nil)
+		loop := jobLoop{ctx: ctx, job: job, scheduler: &s}
+		loop.execute(occurrence{scheduled: time.Now()})
 		cancel()
 		if claimed == alreadyCanceled || result.Outcome != Canceled || !errors.Is(result.Err, context.Canceled) {
 			t.Errorf("already canceled %t, claimed %t, event %+v", alreadyCanceled, claimed, result)
