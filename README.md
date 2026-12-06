@@ -1,19 +1,160 @@
 # tick
 
-tick runs scheduled jobs inside a Go service: fixed intervals, daily and weekly times, and cron expressions, with overlap policies, timeouts, panic recovery, daylight saving time handling and deduplication across replicas.
+[![Go Reference](https://pkg.go.dev/badge/github.com/luminyra/tick.svg)](https://pkg.go.dev/github.com/luminyra/tick)
+[![CI](https://github.com/luminyra/tick/actions/workflows/ci.yml/badge.svg)](https://github.com/luminyra/tick/actions/workflows/ci.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/luminyra/tick)](https://goreportcard.com/report/github.com/luminyra/tick)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/doc/devel/release)
 
-> **Status: design.** Nothing is implemented yet. The design is in [DESIGN.md](DESIGN.md) (in Chinese).
+tick runs scheduled jobs inside a Go service. Run a function at a fixed interval, at a calendar time, or once at a specific instant. Each job receives a context, returns an error, and chooses what happens if the next run comes due while it is busy.
 
-## Planned highlights
+- **Calendar schedules.** Five- or six-field cron, daily and weekly times, per-job time zones and explicit daylight saving behavior.
+- **Bounded work.** Skip or queue an overlapping run, allow concurrent runs, or cap concurrency across all jobs. Missed ticks coalesce when a process wakes late.
+- **Service lifecycle.** Use the scheduler on its own or register it with `srv.Serve`. Graceful shutdown drains active jobs. Forced shutdown cancels their contexts.
+- **Run history.** Observe each outcome, log with its job and scheduled time, and coordinate replicas with a shared `Claimer`.
 
-- **Plain Go jobs.** Every job is a `func(context.Context) error`; no reflection.
-- **Fits srv.** A `Scheduler` satisfies `srv.Endpoint`, so `app.Add(srv.Serve("jobs", sched))` manages its lifecycle without tick importing srv.
-- **Predictable timing.** No drift between runs, missed runs coalesce into one, and runs inside a daylight saving time gap happen once right after the change.
-- **Explicit overlap.** `Skip`, `Queue` or `Concurrent` per job, plus a scheduler-wide concurrency limit.
-- **One run per replica set.** A `Claimer` claims each scheduled run by job name and time, so clock skew between replicas cannot run it twice.
-- **Observable.** Every run reports an `Event`, and logs written inside a job carry the job name and scheduled time through `obs`.
-- **No third-party modules** in the core: only the standard library and Luminyra's `conc`, `errs`, `resil` and `obs`.
+## Contents
 
-## License
+- [When to use it](#when-to-use-it) · [Install](#install) · [Getting started](#getting-started)
+- [Common tasks](#common-tasks) · [How it works](#how-it-works) · [API at a glance](#api-at-a-glance) · [Development](#development)
 
-[MIT](LICENSE)
+## When to use it
+
+Use tick for recurring in-process work such as refreshing a cache, expiring sessions, or publishing a daily report. Schedules live in memory. If work must survive a process restart and replay missed runs, use a persistent job queue.
+
+## Install
+
+```sh
+go get github.com/luminyra/tick
+```
+
+Requires Go 1.27 or later. The core imports the standard library and four Luminyra modules, `conc`, `errs`, `resil` and `obs`.
+
+## Getting started
+
+This service refreshes an inventory every minute and drains on Ctrl-C.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/signal"
+	"time"
+
+	"github.com/luminyra/tick"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	var sched tick.Scheduler
+	sched.Add(tick.Job{
+		Name:     "inventory",
+		Schedule: tick.Every(time.Minute),
+		Timeout:  10 * time.Second,
+		Run: func(ctx context.Context) error {
+			log.Print("refreshing inventory")
+			// Pass ctx to the database or API call here.
+			return nil
+		},
+	})
+	if err := sched.Run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Register all jobs before starting the scheduler. The zero value uses the local time zone and skips overlapping runs.
+
+## Common tasks
+
+### Schedule calendar work
+
+```go
+weekdays := tick.MustParse("0 9 * * MON-FRI")
+sydney, err := time.LoadLocation("Australia/Sydney")
+if err != nil {
+	return err
+}
+report := tick.In(sydney, weekdays)
+next := report.Next(time.Now())
+```
+
+Use `Parse` for user input. Its errors include the field name and zero-based byte position. `Spec` also supports text marshaling and unmarshaling for configuration files.
+
+| Rule | Meaning |
+| --- | --- |
+| `tick.Every(15 * time.Minute)` | Every 15 elapsed minutes, starting one interval after startup |
+| `tick.Daily(8, 30)` | Every day at 08:30 |
+| `tick.Weekly(time.Monday, 9, 0)` | Mondays at 09:00 |
+| `tick.Once(at)` | The instant `at`, if it is still ahead |
+| `tick.MustParse("*/10 * * * * *")` | Every tenth second |
+| `tick.MustParse("0 9 1 * MON")` | At 09:00 on the first of the month and on every Monday |
+
+Cron fields are minute, hour, day of month, month and weekday, optionally preceded by seconds. Each field supports `*`, lists, ranges and steps. Months and weekdays accept English abbreviations. Sunday is 0 or 7. Presets are `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly`. For a fixed duration use `Every`. The extensions `L`, `W` and `#` are unsupported.
+
+### Choose how to handle slow jobs
+
+| Overlap | While the previous run is active |
+| --- | --- |
+| `tick.Skip` (default) | Skip this occurrence and report `Overlapped` |
+| `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. Further occurrences report `Overlapped` while the slot is occupied |
+| `tick.Concurrent` | Admit another run |
+
+Set `Scheduler.MaxConcurrent` to share a limit across jobs. Waiting for a slot counts toward overlap. `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
+
+### Coordinate replicas
+
+Set `Scheduler.Claimer` to an implementation shared by the replicas. It must atomically claim the key until at least the supplied expiry. The key is the job name, an `@`, and the scheduled instant in UTC RFC 3339 format, including fractional seconds when present. For example, two replicas running `billing` at midnight on December 7 both claim `billing@2026-12-07T00:00:00Z`.
+
+The supplied expiry is the next planned time, or 24 hours after the final occurrence. Keep the claim after the winner completes. A store can retain it longer to cover replica clock skew or delayed queue admission. A losing replica reports `ClaimedElsewhere`. A claim error reports `Failed` and the job does not run. Choose a common wall-clock schedule or the same `Once` instant on all replicas. Each `Every` schedule takes its initial phase from its own scheduler's start. See the [two-replica example](examples/claim/main.go).
+
+### Observe outcomes and enrich logs
+
+```go
+logger := slog.New(obs.NewHandler(slog.NewJSONHandler(os.Stdout, nil), tick.LogAttrs))
+// In Job.Run, use the context supplied by tick.
+logger.InfoContext(ctx, "report published")
+```
+
+Inside a job, records carry `job`, `scheduled` and `run` attributes. Set `Scheduler.Observe` to collect events with scheduled and actual start times, duration, outcome and error. Observers run synchronously and may be called concurrently, so keep them quick and protect shared state. Without an observer, failures and timeouts go to `Scheduler.Logger` or `slog.Default()`.
+
+## How it works
+
+Each job owns one scheduling goroutine and timer. The next deadline is computed from the previous scheduled instant to avoid drift. After a late wake-up, tick admits one occurrence and advances to a future deadline. An admitted occurrence claims its key, acquires a concurrency slot and runs with its timeout. A panic retains the original stack in a `conc.Panic`. A job that calls `runtime.Goexit` reports `conc.ErrGoexit`. Another job can continue after either failure.
+
+Calendar schedules search up to five years for a matching wall-clock time. `Next` returns an instant strictly after its argument, or the zero time when the schedule is exhausted. In a spring-forward gap, missed matches run once at the clock change. For example, a New York 02:30 job runs at 03:00 that morning. In a fall-back fold only the first occurrence runs. Fixed intervals measure elapsed time across both changes.
+
+`Start(ctx)` uses the context for startup. `Shutdown(ctx)` stops new triggers and drains active runs. When the shutdown context ends it cancels outstanding work and returns an error. `Close()` cancels immediately and waits for jobs to return. `Wait()` stays blocked after the last `Once` until shutdown completes. An application using `srv` can register `srv.Serve("jobs", &sched)`. See the [service lifecycle example](examples/withsrv/main.go).
+
+## API at a glance
+
+| Task | API |
+| --- | --- |
+| Define a schedule | `Schedule.Next`, `Every`, `Daily`, `Weekly`, `Once`, `In` |
+| Load cron expressions | `Parse`, `MustParse`, `Spec.MarshalText`, `Spec.UnmarshalText` |
+| Register work | `Scheduler.Add`, `Job`, `Overlap` |
+| Run standalone | `Scheduler.Run` |
+| Manage lifecycle | `Scheduler.Start`, `Wait`, `Shutdown`, `Close` |
+| Deduplicate a scheduled occurrence | `Claimer.Claim` |
+| Collect outcomes | `Scheduler.Observe`, `Event`, `Outcome` |
+| Add run attributes to slog | `LogAttrs` with `obs.NewHandler` |
+
+## Development
+
+`make check` checks formatting and module metadata, builds and vets all modules, runs shuffled race tests, enforces 95% library statement coverage, fuzzes `Parse` and runs the examples. The scheduler tests use `testing/synctest`. A separate test module compares `Next` with robfig/cron and checks intentional daylight saving differences. To fuzz for longer, run `make fuzz FUZZTIME=1m`.
+
+Run `make examples` to try [fixed intervals](examples/basic/main.go), [skipping overlaps](examples/overlap/main.go), [cross-replica claims](examples/claim/main.go) and [service shutdown](examples/withsrv/main.go). Use `make bench` to measure `Next` on frequent, sparse and impossible expressions.
+
+## Versioning
+
+tick follows [semantic versioning](https://semver.org/). Minor releases before v1.0 may change the API. Changes are listed in the [changelog](CHANGELOG.md).
+
+## Contributing
+
+Questions, bug reports and pull requests are welcome. See the [contributing guide](https://github.com/luminyra/.github/blob/main/CONTRIBUTING.md) and [security policy](https://github.com/luminyra/.github/blob/main/SECURITY.md).
+
+tick is released under the [MIT License](LICENSE).
