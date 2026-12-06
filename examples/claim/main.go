@@ -22,6 +22,9 @@ func (c *claims) Claim(_ context.Context, key string, expires time.Time) (bool, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
+	if !now.Before(expires) {
+		return false, fmt.Errorf("claim window expired at %s", expires)
+	}
 	for k, until := range c.expires {
 		if !until.After(now) {
 			delete(c.expires, k)

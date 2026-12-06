@@ -30,6 +30,9 @@ func (s *Scheduler) execute(ctx context.Context, job Job, scheduled, next time.T
 			if next.IsZero() {
 				next = scheduled.Add(24 * time.Hour)
 			}
+			if !time.Now().Before(next) {
+				return fmt.Errorf("claim window expired at %s", next.UTC().Format(time.RFC3339Nano))
+			}
 			won, err := s.Claimer.Claim(ctx, info.key, next)
 			if err != nil {
 				return fmt.Errorf("claim: %w", err)
