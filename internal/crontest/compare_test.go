@@ -37,6 +37,11 @@ func TestNextAgainstRobfig(t *testing.T) {
 				after := time.Date(2023, 12, 27, 16, 35, 47, 999999999, loc)
 				for range 64 {
 					got, want := gotSchedule.Next(after), wantSchedule.Next(after)
+					// robfig gives up after five years. tick searches eight,
+					// enough to bridge the leap day skipped in 2100.
+					if want.IsZero() && !got.IsZero() && got.Sub(after) > 5*365*24*time.Hour {
+						break
+					}
 					if !got.Equal(want) {
 						t.Fatalf("Next(%v) = %v, robfig returned %v", after, got, want)
 					}

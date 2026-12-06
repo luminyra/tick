@@ -8,6 +8,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A queued occurrence claims when it fires instead of when the previous run finishes, so a long previous run no longer makes it fail with an expired claim window.
+- Graceful shutdown no longer starts runs that were still waiting for a concurrency slot. They report `Canceled`.
+- A panic in `Scheduler.Observe` or in a `Schedule` no longer crashes the process. It is logged through `Scheduler.Logger`; a panicking schedule stops only its own job.
+- Calendar schedules search eight years ahead, so `0 0 29 2 *` keeps running across the 2100 gap between leap days.
+
 - A slow replica and a queued occurrence use the original claim deadline. The scheduler and shared claim store reject expired windows so completed runs cannot be claimed again.
 - Firings missed while a job waits for a global concurrency slot coalesce. The next firing advances from the time capacity becomes available.
 - A job deadline firing during result processing reports `TimedOut`. Shutdown interrupting a claim reports `Canceled` and preserves the cause.

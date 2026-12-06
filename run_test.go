@@ -151,7 +151,7 @@ func TestClaimBeforeAdmission(t *testing.T) {
 			return true, nil
 		})
 		job := Job{Name: "waiting", Run: func(context.Context) error { t.Error("ran without a slot"); return nil }}
-		loop := jobLoop{ctx: ctx, job: job, scheduler: &s, slots: slots}
+		loop := jobLoop{ctx: ctx, admit: ctx, job: job, scheduler: &s, slots: slots}
 		go loop.execute(occurrence{scheduled: scheduled, next: next})
 		synctest.Wait()
 		if !claimed {

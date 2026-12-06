@@ -15,11 +15,7 @@ import (
 func (j *jobLoop) execute(o occurrence) {
 	ctx, job, s := j.ctx, j.job, j.scheduler
 	event := Event{Job: job.Name, Scheduled: o.scheduled}
-	info := runInfo{
-		job:       job.Name,
-		scheduled: o.scheduled,
-		key:       job.Name + "@" + o.scheduled.UTC().Format(time.RFC3339Nano),
-	}
+	info := j.info(o)
 	// Publish from finish itself: runtime.Goexit unwinds the worker after the
 	// callback and never returns to the statement following conc.Run.
 	conc.Run(func() error {
@@ -28,7 +24,7 @@ func (j *jobLoop) execute(o occurrence) {
 			event.Outcome = Canceled
 			return cause
 		}
-		if s.Claimer != nil {
+		if s.Claimer != nil && !o.claimed {
 			event.Outcome, err = s.claim(ctx, info, o.next)
 			if event.Outcome != Succeeded {
 				return err
@@ -57,6 +53,14 @@ func (j *jobLoop) execute(o occurrence) {
 		event.Err = err
 		s.observe(event)
 	})
+}
+
+func (j *jobLoop) info(o occurrence) runInfo {
+	return runInfo{
+		job:       j.job.Name,
+		scheduled: o.scheduled,
+		key:       j.job.Name + "@" + o.scheduled.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 func (s *Scheduler) claim(ctx context.Context, info runInfo, expires time.Time) (Outcome, error) {
@@ -124,14 +128,21 @@ func (s *Scheduler) observe(event Event) {
 			job, scheduled, slog.GroupAttrs("tick", job, scheduled))
 	}
 	if s.Observe != nil {
-		s.Observe(event)
+		// A panicking observer must not take down the process. Job panics
+		// are already isolated by conc.Run.
+		if err := errs.Recover(func() { s.Observe(event) }); err != nil {
+			s.logger().Error("tick: Observe panicked", "job", event.Job, "scheduled", event.Scheduled, "error", err)
+		}
 		return
 	}
 	if event.Outcome == Failed || event.Outcome == TimedOut {
-		logger := s.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.Error("scheduled job failed", "job", event.Job, "scheduled", event.Scheduled, "error", event.Err)
+		s.logger().Error("scheduled job failed", "job", event.Job, "scheduled", event.Scheduled, "error", event.Err)
 	}
+}
+
+func (s *Scheduler) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
 }

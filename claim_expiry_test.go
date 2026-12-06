@@ -84,10 +84,12 @@ func TestClaimAfterMissedFirings(t *testing.T) {
 	})
 }
 
-func TestClaimAfterQueuedWindowExpires(t *testing.T) {
+// A queued occurrence claims when it fires, inside its claim window, even
+// though it starts long after the window has ended.
+func TestQueuedOccurrenceClaimsWhenItFires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		firstKey := "job@" + start.Add(time.Second).UTC().Format(time.RFC3339Nano)
+		second := start.Add(2 * time.Second)
 		store := expiryStore{expires: make(map[string]time.Time), valid: func(key string, expires time.Time) {
 			if !time.Now().Before(expires) {
 				t.Errorf("scheduler tried to claim %s after expiry %s", key, expires)
@@ -95,17 +97,10 @@ func TestClaimAfterQueuedWindowExpires(t *testing.T) {
 		}}
 		events := make(chan Event, 16)
 		for replica := range 2 {
-			s := &Scheduler{Observe: func(e Event) { events <- e }}
-			s.Claimer = claimFunc(func(ctx context.Context, key string, expires time.Time) (bool, error) {
-				if replica == 1 && key == firstKey {
-					time.Sleep(time.Millisecond) // Replica 0 wins the first firing.
-				}
-				return store.claim(ctx, key, expires)
-			})
+			s := &Scheduler{Claimer: claimFunc(store.claim), Observe: func(e Event) { events <- e }}
 			s.Add(Job{Name: "job", Schedule: Every(time.Second), Overlap: Queue, Run: func(context.Context) error {
 				if replica == 0 && time.Now().Equal(start.Add(time.Second)) {
-					// Replica 1 runs the second firing. Its claim has already
-					// expired when replica 0 gets to its queued copy.
+					// Replica 0 is still busy when the second firing comes due.
 					time.Sleep(3500 * time.Millisecond)
 				}
 				return nil
@@ -114,6 +109,23 @@ func TestClaimAfterQueuedWindowExpires(t *testing.T) {
 			defer s.Close()
 		}
 		waitForTick(4500 * time.Millisecond)
-		checkExpiredOccurrence(t, events, start.Add(2*time.Second))
+		var ran, lost int
+		for len(events) > 0 {
+			e := <-events
+			if !e.Scheduled.Equal(second) {
+				continue
+			}
+			switch e.Outcome {
+			case Succeeded:
+				ran++
+			case ClaimedElsewhere:
+				lost++
+			default:
+				t.Errorf("unexpected outcome: %+v", e)
+			}
+		}
+		if ran != 1 || lost != 1 {
+			t.Errorf("second occurrence ran %d times and lost %d claims, want one of each", ran, lost)
+		}
 	})
 }

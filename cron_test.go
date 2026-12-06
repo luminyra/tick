@@ -80,11 +80,15 @@ func TestCronPresets(t *testing.T) {
 }
 
 func TestCronSearchLimit(t *testing.T) {
-	for _, schedule := range []*Spec{MustParse("0 0 30 FEB *"), MustParse("0 0 29 FEB *"), {}} {
-		// The year 2100 has no leap day. The next one is eight years away.
-		if got := schedule.Next(parseInstant(t, "2096-02-29T00:00:00Z")); !got.IsZero() {
+	from := parseInstant(t, "2096-02-29T00:00:00Z")
+	for _, schedule := range []*Spec{MustParse("0 0 30 FEB *"), {}} {
+		if got := schedule.Next(from); !got.IsZero() {
 			t.Errorf("Next = %v, want zero", got)
 		}
+	}
+	// The year 2100 has no leap day. The next one is eight years away.
+	if got, want := MustParse("0 0 29 FEB *").Next(from), parseInstant(t, "2104-02-29T00:00:00Z"); !got.Equal(want) {
+		t.Errorf("leap day Next = %v, want %v", got, want)
 	}
 }
 

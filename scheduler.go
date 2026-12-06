@@ -42,13 +42,14 @@ type Scheduler struct {
 	MaxConcurrent int            // Maximum simultaneous job bodies. Zero is unlimited.
 	Claimer       Claimer        // Optional cross-replica claim for each occurrence.
 	Observe       func(Event)    // Synchronous callback. Must be fast and concurrency-safe.
-	Logger        *slog.Logger   // Logs failures when Observe is nil. Defaults to slog.Default().
+	Logger        *slog.Logger   // Logs failures, and panics in Observe or a Schedule. Defaults to slog.Default().
 
 	mu       sync.Mutex
 	jobs     map[string]Job
 	stop     chan struct{} // Set on successful Start and closed on the first stop request.
 	done     chan struct{} // Closed once stopped and all admitted work has finished.
 	cancel   context.CancelFunc
+	endAdmit context.CancelFunc // Ends slot waits on the first stop request.
 	stopping bool
 	work     sync.WaitGroup
 }
@@ -113,10 +114,12 @@ func (s *Scheduler) Start(ctx context.Context) error {
 		loc = time.Local
 	}
 	ctx, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	admit, endAdmit := context.WithCancel(ctx)
+	s.endAdmit = endAdmit
 	s.stop = make(chan struct{})
 	start := time.Now().In(loc)
 	for _, job := range s.jobs {
-		loop := &jobLoop{scheduler: s, job: job, ctx: ctx, slots: slots}
+		loop := &jobLoop{scheduler: s, job: job, ctx: ctx, admit: admit, slots: slots}
 		s.work.Go(func() { loop.run(start) })
 	}
 	return nil
@@ -132,8 +135,9 @@ func (s *Scheduler) Wait() error {
 	return nil
 }
 
-// Shutdown stops new firings and drains active runs. Queued overlap firings
-// are discarded. If ctx expires, Shutdown cancels the active runs and returns
+// Shutdown stops new firings and drains runs that have started. Queued
+// overlap firings and runs still waiting for a concurrency slot are
+// discarded. If ctx expires, Shutdown cancels the active runs and returns
 // the context's cause. Use Wait or Close to join jobs still winding down.
 func (s *Scheduler) Shutdown(ctx context.Context) error {
 	done := s.requestStop(false)
@@ -194,6 +198,7 @@ func (s *Scheduler) requestStop(force bool) <-chan struct{} {
 			close(done)
 		} else {
 			close(s.stop)
+			s.endAdmit()
 			go func() {
 				s.work.Wait()
 				s.cancel()
@@ -207,6 +212,7 @@ func (s *Scheduler) requestStop(force bool) <-chan struct{} {
 type occurrence struct {
 	scheduled time.Time
 	next      time.Time // Next planned firing, used for claim expiry.
+	claimed   bool      // A queued occurrence claims when it fires.
 }
 
 // One timer loop owns each schedule. Admission and the single queue slot
@@ -215,6 +221,7 @@ type jobLoop struct {
 	scheduler *Scheduler
 	job       Job
 	ctx       context.Context
+	admit     context.Context // Like ctx, but also ends when shutdown begins.
 	slots     *conc.Semaphore
 	active    bool
 	// waiting is non-nil only while a worker is blocked on the global
@@ -226,7 +233,7 @@ type jobLoop struct {
 
 func (j *jobLoop) run(start time.Time) {
 	loc := start.Location()
-	at := j.job.Schedule.Next(start)
+	at := j.next(start)
 	if at.IsZero() {
 		return
 	}
@@ -239,14 +246,14 @@ func (j *jobLoop) run(start time.Time) {
 		case <-timer.C:
 			// Every replica must use the same claim expiry for this
 			// occurrence, even when it coalesces later missed firings.
-			o := occurrence{scheduled: at, next: j.job.Schedule.Next(at.In(loc))}
+			o := occurrence{scheduled: at, next: j.next(at.In(loc))}
 			coalesced := j.fire(o)
 			next := o.next
 			now := time.Now().In(loc)
 			if !next.IsZero() && (coalesced || !next.After(now)) {
 				// A late wake or a wait for capacity can span several firings.
 				// Resume from now after dispatching only the waiting run.
-				next = j.job.Schedule.Next(now)
+				next = j.next(now)
 			}
 			if next.IsZero() {
 				return
@@ -280,13 +287,69 @@ func (j *jobLoop) fire(o occurrence) bool {
 		j.launch(o)
 		s.mu.Unlock()
 	case j.job.Overlap == Queue && j.queued.scheduled.IsZero():
-		j.queued = o
+		if s.Claimer == nil {
+			j.queued = o
+			s.mu.Unlock()
+			break
+		}
 		s.mu.Unlock()
+		j.claimQueued(o)
 	default:
 		s.mu.Unlock()
 		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
 	}
 	return false
+}
+
+// next calls the job's schedule. A panic is logged and ends the schedule, so
+// a faulty Schedule stops its own job instead of the process.
+func (j *jobLoop) next(after time.Time) time.Time {
+	var at time.Time
+	if err := errs.Recover(func() { at = j.job.Schedule.Next(after) }); err != nil {
+		j.scheduler.logger().Error("tick: schedule panicked, job stopped", "job", j.job.Name, "error", err)
+		return time.Time{}
+	}
+	return at
+}
+
+// queue is called with the scheduler lock held, after a claim for o. The
+// active run may have finished while the claim was in flight; start o then.
+func (j *jobLoop) queue(o occurrence) {
+	if j.active {
+		j.queued = o
+	} else {
+		j.launch(o)
+	}
+}
+
+// claimQueued claims a queued occurrence on the timer goroutine when it
+// fires. Its claim window ends at the next firing, so claiming when the
+// active run finishes could be too late however long that run takes.
+func (j *jobLoop) claimQueued(o occurrence) {
+	s := j.scheduler
+	outcome := Failed
+	conc.Run(func() (err error) {
+		outcome, err = s.claim(j.ctx, j.info(o), o.next)
+		return err
+	}, func(err error, p *conc.Panic) {
+		if p != nil {
+			err = *p
+		}
+		if outcome == Succeeded && err == nil {
+			o.claimed = true
+			s.mu.Lock()
+			stopping := s.stopping
+			if !stopping {
+				j.queue(o)
+			}
+			s.mu.Unlock()
+			if !stopping {
+				return
+			}
+			outcome, err = Canceled, context.Canceled
+		}
+		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: outcome, Err: err})
+	})
 }
 
 // launch is called with the scheduler lock held. Deferred completion also
@@ -317,7 +380,7 @@ func (j *jobLoop) acquireSlot(scheduled time.Time) (Outcome, error) {
 	j.waiting = ready
 	s.mu.Unlock()
 
-	err := j.slots.Acquire(j.ctx, 1)
+	err := j.slots.Acquire(j.admit, 1)
 	s.mu.Lock()
 	j.resumed = time.Now()
 	j.waiting = nil
