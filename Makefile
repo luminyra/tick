@@ -1,0 +1,64 @@
+# Development tasks. Run make or make help to list them.
+GO        ?= go
+BENCH     ?= .
+COUNT     ?= 6
+COVER_MIN ?= 95
+FUZZTIME  ?= 3s
+MODULES   := . internal/crontest examples/withsrv
+
+# Exercise the dependencies consumers will resolve, including in a go.work checkout.
+export GOWORK := off
+
+define in_modules
+	@set -e; for module in $(MODULES); do (cd "$$module" && $(1)); done
+endef
+
+.DEFAULT_GOAL := help
+.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench examples check clean
+
+help: ## List the available targets
+	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+fmt: ## Format all Go files
+	gofmt -w .
+
+fmt-check: ## Fail if a Go file is not formatted
+	@files="$$(gofmt -l .)" && { test -z "$$files" || { echo "Run gofmt on:"; echo "$$files"; exit 1; }; }
+
+tidy: ## Check module metadata in all modules
+	$(call in_modules,$(GO) mod tidy -diff)
+
+build: ## Build all modules
+	$(call in_modules,$(GO) build ./...)
+
+vet: ## Run go vet
+	$(call in_modules,$(GO) vet ./...)
+
+fix: ## Show the modernizations go fix would apply
+	$(call in_modules,$(GO) fix -diff ./...)
+
+test: ## Run the tests including the cron reference suite
+	$(call in_modules,$(GO) test -count=1 ./...)
+
+race: ## Run shuffled tests with the race detector
+	$(call in_modules,$(GO) test -race -count=1 -shuffle=on ./...)
+
+cover: ## Check the library's statement coverage against COVER_MIN
+	$(GO) test -count=1 -coverpkg=. -coverprofile=coverage.out ./...
+	@total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $$NF); print $$NF }'); \
+	echo "coverage: $$total% of the library package (minimum $(COVER_MIN)%)"; \
+	awk -v total="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit !(total >= min) }'
+
+fuzz: ## Fuzz the cron parser for FUZZTIME
+	$(GO) test -run='^$$' -fuzz='^FuzzParse$$' -fuzztime=$(FUZZTIME) .
+
+bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
+	$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) . > bench.txt && cat bench.txt
+
+examples: ## Run every program in examples/
+	@set -e; for dir in examples/*/; do echo "== $$dir"; (cd "$$dir" && $(GO) run .); done
+
+check: fmt-check tidy build vet race cover fuzz examples ## Run the same checks as CI
+
+clean: ## Remove files created by cover and bench
+	rm -f coverage.out bench.txt
