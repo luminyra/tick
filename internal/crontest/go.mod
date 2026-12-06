@@ -10,7 +10,6 @@ require (
 require (
 	github.com/luminyra/conc v0.1.0 // indirect
 	github.com/luminyra/errs v0.1.0 // indirect
-	github.com/luminyra/obs v0.1.0 // indirect
 	github.com/luminyra/resil v0.2.0 // indirect
 )
 

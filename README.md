@@ -33,7 +33,7 @@ Use tick for recurring in-process work such as refreshing a cache, expiring sess
 go get github.com/luminyra/tick
 ```
 
-Requires Go 1.27 or later. The core imports the standard library and four Luminyra modules, `conc`, `errs`, `resil` and `obs`.
+Requires Go 1.27 or later. The core imports the standard library and three Luminyra modules, `conc`, `errs` and `resil`. `LogAttrs` has the signature of `obs.AttrFunc`, so it works with `obs` without tick importing it.
 
 ## Getting started
 
