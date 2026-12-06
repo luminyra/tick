@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format
+is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-06
+
+### Added
+
+- Fixed intervals, daily and weekly wall times, one-shot schedules and per-job time zones.
+- Five- and six-field cron with text encoding for configuration, calendar presets and explicit behavior across daylight saving changes.
+- A zero-value scheduler with three overlap policies, a shared concurrency limit, job timeouts, panic and Goexit reporting, and graceful or forced shutdown.
+- An optional per-occurrence claim interface for replicas, structured outcome events and context attributes for slog through obs.
+- Runnable examples for standalone jobs, overlap, replica claims and service lifecycle integration.
+- A robfig/cron comparison suite, parser fuzzing, deterministic scheduler tests and a 95% library coverage gate.
+- Requires Go 1.27 or later. The core depends on conc, errs, obs and resil.
