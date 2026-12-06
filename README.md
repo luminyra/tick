@@ -1,3 +1,5 @@
+<img align="right" src="https://images.luminyra.dev/luminyra/github/tick/logo.webp" alt="A brass wind-up interval timer with a coral hand and teal enamel base." width="96" height="96">
+
 # tick
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/luminyra/tick.svg)](https://pkg.go.dev/github.com/luminyra/tick)
@@ -11,6 +13,10 @@ tick runs scheduled jobs inside a Go service. Run a function at a fixed interval
 - **Bounded work.** Skip or queue an overlapping run, allow concurrent runs, or cap concurrency across all jobs. Missed ticks coalesce when a process wakes late.
 - **Service lifecycle.** Use the scheduler on its own or register it with `srv.Serve`. Graceful shutdown drains active jobs. Forced shutdown cancels their contexts.
 - **Run history.** Observe each outcome, log with its job and scheduled time, and coordinate replicas with a shared `Claimer`.
+
+<p align="center">
+  <img src="https://images.luminyra.dev/luminyra/github/tick/cover.webp" alt="A wind-up timer with a coral pointer, exposed brass ratchet and winding key." width="640">
+</p>
 
 ## Contents
 
@@ -105,6 +111,10 @@ Cron fields are minute, hour, day of month, month and weekday, optionally preced
 | `tick.Concurrent` | Admit another run |
 
 Set `Scheduler.MaxConcurrent` to share a limit across jobs. Waiting for a slot counts toward overlap. `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
+
+<p align="center">
+  <a href="https://images.luminyra.dev/luminyra/github/tick/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/tick/demo.webp" alt="The export starts at 20 ms. At 40 ms the next occurrence reports Overlapped, then the original run reports Succeeded." width="760"></a>
+</p>
 
 ### Coordinate replicas
 
