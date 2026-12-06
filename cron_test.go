@@ -48,6 +48,22 @@ func TestCronNext(t *testing.T) {
 	}
 }
 
+func TestCronWideStep(t *testing.T) {
+	after := parseInstant(t, "2025-01-01T12:34:17Z")
+	want := after.Add(time.Minute)
+	for _, stride := range []string{"2147483648", "18446744073709551615"} {
+		t.Run(stride, func(t *testing.T) {
+			spec, err := Parse("17-59/" + stride + " * * * * *")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := spec.Next(after); !got.Equal(want) {
+				t.Errorf("Next(%v) = %v, want %v", after, got, want)
+			}
+		})
+	}
+}
+
 func TestCronPresets(t *testing.T) {
 	after := parseInstant(t, "2024-03-02T12:30:00Z")
 	for expr, want := range map[string]string{
@@ -108,6 +124,7 @@ func TestCronDST(t *testing.T) {
 }
 
 func TestCronParseErrors(t *testing.T) {
+	const sixFields = "\t0  \u20030\t0 0   0  0\u3000\t"
 	for _, tc := range []struct {
 		input, field string
 		pos          int64
@@ -120,6 +137,8 @@ func TestCronParseErrors(t *testing.T) {
 		{"* * * * 2,", "weekday", 10}, {"2//3 * * * *", "minute", 2},
 		{"*/0 * * * *", "minute", 2}, {"*/ * * * *", "minute", 2},
 		{"0\u20030 * * 3-6/hey", "weekday", 14},
+		{sixFields + "0 0   ", "expression", int64(len(sixFields))},
+		{"*/18446744073709551616 * * * *", "minute", 2},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			sched, err := Parse(tc.input)
