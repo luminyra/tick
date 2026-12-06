@@ -29,7 +29,8 @@ const (
 	Skip Overlap = iota
 	// Queue retains the first pending firing and reports later ones as Overlapped.
 	Queue
-	// Concurrent starts every firing, subject to the scheduler's concurrency limit.
+	// Concurrent allows overlapping runs. Firings missed while waiting for a
+	// global concurrency slot coalesce into one run.
 	Concurrent
 )
 
@@ -216,7 +217,11 @@ type jobLoop struct {
 	ctx       context.Context
 	slots     *conc.Semaphore
 	active    bool
-	queued    occurrence
+	// waiting is non-nil only while a worker is blocked on the global
+	// semaphore. resumed marks the end of that wait for a late timer or claim.
+	waiting chan struct{}
+	resumed time.Time
+	queued  occurrence
 }
 
 func (j *jobLoop) run(start time.Time) {
@@ -235,14 +240,14 @@ func (j *jobLoop) run(start time.Time) {
 			// Every replica must use the same claim expiry for this
 			// occurrence, even when it coalesces later missed firings.
 			o := occurrence{scheduled: at, next: j.job.Schedule.Next(at.In(loc))}
+			coalesced := j.fire(o)
 			next := o.next
 			now := time.Now().In(loc)
-			if !next.IsZero() && !next.After(now) {
-				// Several firings are already due. Resume from the current
-				// time after admitting just the occurrence that woke us.
+			if !next.IsZero() && (coalesced || !next.After(now)) {
+				// A late wake or a wait for capacity can span several firings.
+				// Resume from now after dispatching only the waiting run.
 				next = j.job.Schedule.Next(now)
 			}
-			j.fire(o)
 			if next.IsZero() {
 				return
 			}
@@ -252,12 +257,25 @@ func (j *jobLoop) run(start time.Time) {
 	}
 }
 
-func (j *jobLoop) fire(o occurrence) {
+// fire reports whether this tick was merged with a worker waiting for a slot.
+func (j *jobLoop) fire(o occurrence) bool {
 	s := j.scheduler
 	s.mu.Lock()
 	switch {
 	case s.stopping:
 		s.mu.Unlock()
+	case j.waiting != nil:
+		ready := j.waiting
+		s.mu.Unlock()
+		select {
+		case <-ready:
+		case <-s.stop:
+		}
+		return true
+	case !o.scheduled.After(j.resumed):
+		// The waiter got its slot before the timer loop was scheduled.
+		s.mu.Unlock()
+		return true
 	case !j.active || j.job.Overlap == Concurrent:
 		j.launch(o)
 		s.mu.Unlock()
@@ -268,6 +286,7 @@ func (j *jobLoop) fire(o occurrence) {
 		s.mu.Unlock()
 		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
 	}
+	return false
 }
 
 // launch is called with the scheduler lock held. Deferred completion also
@@ -276,8 +295,38 @@ func (j *jobLoop) launch(o occurrence) {
 	j.active = true
 	j.scheduler.work.Go(func() {
 		defer j.finish()
-		j.scheduler.execute(j.ctx, j.job, o.scheduled, o.next, j.slots)
+		j.execute(o)
 	})
+}
+
+// acquireSlot reserves capacity after a successful claim. Several claims can
+// be in flight when the pool fills. Keep one waiter per job and merge any
+// already admitted occurrences that would replay work from the same wait.
+func (j *jobLoop) acquireSlot(scheduled time.Time) (Outcome, error) {
+	s := j.scheduler
+	s.mu.Lock()
+	if j.waiting != nil || !scheduled.After(j.resumed) {
+		s.mu.Unlock()
+		return Overlapped, nil
+	}
+	if j.slots.TryAcquire(1) {
+		s.mu.Unlock()
+		return Succeeded, nil
+	}
+	ready := make(chan struct{})
+	j.waiting = ready
+	s.mu.Unlock()
+
+	err := j.slots.Acquire(j.ctx, 1)
+	s.mu.Lock()
+	j.resumed = time.Now()
+	j.waiting = nil
+	close(ready)
+	s.mu.Unlock()
+	if err != nil {
+		return Canceled, err
+	}
+	return Succeeded, nil
 }
 
 func (j *jobLoop) finish() {

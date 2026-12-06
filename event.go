@@ -10,7 +10,7 @@ const (
 	Failed                          // Claim or Run failed, panicked, or called runtime.Goexit.
 	TimedOut                        // The job exceeded its Timeout.
 	Canceled                        // Scheduler shutdown canceled the occurrence.
-	Overlapped                      // The overlap policy skipped the occurrence.
+	Overlapped                      // Skipped by overlap policy or merged with an occurrence waiting for capacity.
 	ClaimedElsewhere                // Another replica claimed the occurrence.
 )
 

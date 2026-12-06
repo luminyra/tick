@@ -40,7 +40,8 @@ func TestTimeoutFiresBetweenRunAndResult(t *testing.T) {
 		}}
 		var result Event
 		s := Scheduler{Observe: func(e Event) { result = e }}
-		s.execute(parent, job, time.Now(), time.Time{}, nil)
+		loop := jobLoop{ctx: parent, job: job, scheduler: &s}
+		loop.execute(occurrence{scheduled: time.Now()})
 		if result.Outcome != TimedOut || !errors.Is(result.Err, resil.ErrTimeout) || !errors.Is(result.Err, opErr) {
 			t.Fatalf("deadline during result processing: %+v", result)
 		}
@@ -94,7 +95,9 @@ func TestRunAttributesAlongsideStructuredCause(t *testing.T) {
 	child, _ := errs.From(cause)
 	var result Event
 	s := Scheduler{Observe: func(e Event) { result = e }}
-	s.execute(t.Context(), Job{Name: "parent-job", Run: func(context.Context) error { return cause }}, start, time.Time{}, nil)
+	job := Job{Name: "parent-job", Run: func(context.Context) error { return cause }}
+	loop := jobLoop{ctx: t.Context(), job: job, scheduler: &s}
+	loop.execute(occurrence{scheduled: start})
 
 	if !errors.Is(result.Err, cause) || !errors.Is(result.Err, backendErr) {
 		t.Fatalf("lost original cause: %v", result.Err)
