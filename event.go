@@ -15,6 +15,9 @@ const (
 )
 
 // Event is delivered to Scheduler.Observe after a run finishes or is skipped.
+// Job and Scheduled always identify this occurrence. Err includes both fields
+// in a tick log group. The same flat keys are available for convenience and
+// follow the errs package's usual precedence for attributes in the cause.
 type Event struct {
 	Job       string
 	Scheduled time.Time
