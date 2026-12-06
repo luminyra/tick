@@ -232,14 +232,17 @@ func (j *jobLoop) run(start time.Time) {
 		case <-j.scheduler.stop:
 			return
 		case <-timer.C:
-			next := j.job.Schedule.Next(at.In(loc))
+			// Every replica must use the same claim expiry for this
+			// occurrence, even when it coalesces later missed firings.
+			o := occurrence{scheduled: at, next: j.job.Schedule.Next(at.In(loc))}
+			next := o.next
 			now := time.Now().In(loc)
 			if !next.IsZero() && !next.After(now) {
 				// Several firings are already due. Resume from the current
 				// time after admitting just the occurrence that woke us.
 				next = j.job.Schedule.Next(now)
 			}
-			j.fire(occurrence{scheduled: at, next: next})
+			j.fire(o)
 			if next.IsZero() {
 				return
 			}

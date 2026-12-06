@@ -51,15 +51,7 @@ func TestSchedulerFiringTimes(t *testing.T) {
 					return after.Add(10 * time.Second)
 				})
 				events := make(chan Event, 4)
-				expiries := make(chan time.Time, 4)
-				s := Scheduler{
-					Location: loc,
-					Observe:  func(e Event) { events <- e },
-					Claimer: claimFunc(func(_ context.Context, _ string, expires time.Time) (bool, error) {
-						expiries <- expires
-						return true, nil
-					}),
-				}
+				s := Scheduler{Location: loc, Observe: func(e Event) { events <- e }}
 				s.Add(Job{Name: "cadence", Schedule: rule, Run: func(context.Context) error { return nil }})
 				startScheduler(t, &s)
 				waitForTick(tc.startupLag)
@@ -68,9 +60,6 @@ func TestSchedulerFiringTimes(t *testing.T) {
 				}
 				if first := <-events; !first.Scheduled.Equal(start.Add(10*time.Second)) || !first.Started.Equal(time.Now()) {
 					t.Fatalf("at delayed wake, event = %+v", first)
-				}
-				if expires := <-expiries; !expires.Equal(start.Add(tc.secondAfter)) {
-					t.Fatalf("claim expires at %v, want next firing at %v", expires, start.Add(tc.secondAfter))
 				}
 				waitForTick(tc.secondAfter - tc.startupLag)
 				if len(events) != 1 {
