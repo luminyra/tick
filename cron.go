@@ -66,25 +66,35 @@ func Parse(expr string) (*Spec, error) {
 		}
 		expr = expanded
 	}
-	tokens := strings.Fields(expr)
-	if len(tokens) != 5 && len(tokens) != 6 {
+	// Save byte offsets along with the fields. The count determines whether
+	// the first field represents seconds or minutes.
+	type token struct {
+		text string
+		pos  int
+	}
+	tokens := make([]token, 0, len(cronFields))
+	pos := 0
+	for field := range strings.FieldsSeq(expr) {
+		pos += strings.Index(expr[pos:], field)
+		if len(tokens) == len(cronFields) {
+			return nil, parseError("expression", pos, "unexpected seventh field")
+		}
+		tokens = append(tokens, token{field, pos})
+		pos += len(field)
+	}
+	if len(tokens) < 5 {
 		return nil, parseError("expression", len(expr), "expected five or six fields")
 	}
 
 	s := &Spec{text: source}
 	s.fields[second].values = 1 // A five-field expression fires on the minute.
-	pos := 0
-	for i, token := range tokens {
+	for i, tok := range tokens {
 		index := len(s.fields) - len(tokens) + i
-		// Locate tokens in the original input so tabs and Unicode spaces count
-		// towards error positions.
-		pos += strings.Index(expr[pos:], token)
-		set, err := parseField(cronFields[index], token, pos)
+		set, err := parseField(cronFields[index], tok.text, tok.pos)
 		if err != nil {
 			return nil, err
 		}
 		s.fields[index] = set
-		pos += len(token)
 	}
 	return s, nil
 }
@@ -100,11 +110,11 @@ func parseField(def fieldDef, token string, pos int) (fieldSet, error) {
 		base, stride, stepped := strings.Cut(part, "/")
 		step := 1
 		if stepped {
-			n, err := strconv.ParseUint(stride, 10, 31)
+			n, err := strconv.ParseUint(stride, 10, 64)
 			if err != nil || n == 0 {
 				return set, parseError(def.name, pos+len(base)+1, "expected a positive step")
 			}
-			step = min(int(n), def.max+1)
+			step = int(min(n, uint64(def.max+1)))
 		}
 
 		lo, hi := def.min, def.max
