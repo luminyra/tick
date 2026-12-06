@@ -107,7 +107,7 @@ Cron fields are minute, hour, day of month, month and weekday, optionally preced
 | Overlap | While the previous run is active |
 | --- | --- |
 | `tick.Skip` (default) | Skip this occurrence and report `Overlapped` |
-| `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. Further occurrences report `Overlapped` while the slot is occupied |
+| `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. With a `Claimer`, the pending occurrence claims when it fires. Further occurrences report `Overlapped` while the slot is occupied |
 | `tick.Concurrent` | Admit another run |
 
 Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7.5. While slots are available, a slow claim follows the job's chosen overlap policy.
@@ -122,7 +122,7 @@ Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can
 
 Set `Scheduler.Claimer` to an implementation shared by the replicas. It must atomically claim the key until at least the supplied expiry. The key is the job name, an `@`, and the scheduled instant in UTC RFC 3339 format, including fractional seconds when present. For example, two replicas running `billing` at midnight on December 7 both claim `billing@2026-12-07T00:00:00Z`.
 
-Each occurrence has a fixed claim deadline, the immediate successor of its scheduled time or 24 hours after its final firing. A late replica and a queued run use the same deadline as an on-time replica. The store must check its own clock in the same atomic operation that records the claim and reject requests at or past that deadline. Retain successful claims until at least the deadline, even if the job finishes sooner.
+Each occurrence has a fixed claim deadline, the immediate successor of its scheduled time or 24 hours after its final firing. A late replica uses the same deadline as an on-time replica. A queued occurrence claims when it fires, so it holds its claim however long the previous run takes. The store must check its own clock in the same atomic operation that records the claim and reject requests at or past that deadline. Retain successful claims until at least the deadline, even if the job finishes sooner.
 
 An expired window or a storage error reports `Failed` and skips the job. A losing replica reports `ClaimedElsewhere`. If shutdown interrupts a claim and the store returns the cancellation error, the outcome is `Canceled`.
 
@@ -136,15 +136,15 @@ logger := slog.New(obs.NewHandler(slog.NewJSONHandler(os.Stdout, nil), tick.LogA
 logger.InfoContext(ctx, "report published")
 ```
 
-Inside a job, records carry `job`, `scheduled` and `run` attributes. Set `Scheduler.Observe` to collect events with scheduled and actual start times, duration, outcome and error. Use `Event.Job` and `Event.Scheduled` as the authoritative identity. Structured run errors include a `tick` log group with both fields. The flat keys follow the usual `errs` precedence and can contain the underlying operation’s attributes. Observers run synchronously and may be called concurrently, so keep them quick and protect shared state. Without an observer, failures and timeouts go to `Scheduler.Logger` or `slog.Default()`.
+Inside a job, records carry `job`, `scheduled` and `run` attributes. Set `Scheduler.Observe` to collect events with scheduled and actual start times, duration, outcome and error. Use `Event.Job` and `Event.Scheduled` as the authoritative identity. Structured run errors include a `tick` log group with both fields. The flat keys follow the usual `errs` precedence and can contain the underlying operation’s attributes. Observers run synchronously and may be called concurrently, so keep them quick and protect shared state. Without an observer, failures and timeouts go to `Scheduler.Logger` or `slog.Default()`. A panic in `Observe` is recovered and logged there too.
 
 ## How it works
 
-Each job owns one scheduling goroutine and timer. The next deadline is computed from the previous scheduled instant to avoid drift. After a late wake-up, tick admits one occurrence and advances to a future deadline. An admitted occurrence claims its key, acquires a concurrency slot and runs with its timeout. A panic retains the original stack in a `conc.Panic`. A job that calls `runtime.Goexit` reports `conc.ErrGoexit`. Another job can continue after either failure.
+Each job owns one scheduling goroutine and timer. The next deadline is computed from the previous scheduled instant to avoid drift. After a late wake-up, tick admits one occurrence and advances to a future deadline. An admitted occurrence claims its key, acquires a concurrency slot and runs with its timeout. A panic retains the original stack in a `conc.Panic`. A job that calls `runtime.Goexit` reports `conc.ErrGoexit`. Another job can continue after either failure. A panic in a `Schedule` is logged and stops only that job.
 
-Calendar schedules search up to five years for a matching wall-clock time. `Next` returns an instant strictly after its argument, or the zero time when the schedule is exhausted. In a spring-forward gap, missed matches run once at the clock change. For example, a New York 02:30 job runs at 03:00 that morning. In a fall-back fold only the first occurrence runs. Fixed intervals measure elapsed time across both changes.
+Calendar schedules search up to eight years for a matching wall-clock time, enough for every February 29. `Next` returns an instant strictly after its argument, or the zero time when the schedule is exhausted. In a spring-forward gap, missed matches run once at the clock change. For example, a New York 02:30 job runs at 03:00 that morning. In a fall-back fold only the first occurrence runs. Fixed intervals measure elapsed time across both changes.
 
-`Start(ctx)` uses the context for startup. `Shutdown(ctx)` stops new triggers and drains active runs. When the shutdown context ends it cancels outstanding work and returns an error. `Close()` cancels immediately and waits for jobs to return. `Wait()` stays blocked after the last `Once` until shutdown completes. `Run(ctx)` drains gracefully when its context ends. Set a job timeout or call `Shutdown` with a deadline if a job may wait indefinitely for cancellation. An application using `srv` can register `srv.Serve("jobs", &sched)`. See the [service lifecycle example](examples/withsrv/main.go).
+`Start(ctx)` uses the context for startup. `Shutdown(ctx)` stops new triggers and drains runs that have started. Queued occurrences and runs still waiting for a concurrency slot report `Canceled` without running. When the shutdown context ends it cancels outstanding work and returns an error. `Close()` cancels immediately and waits for jobs to return. `Wait()` stays blocked after the last `Once` until shutdown completes. `Run(ctx)` drains gracefully when its context ends. Set a job timeout or call `Shutdown` with a deadline if a job may wait indefinitely for cancellation. An application using `srv` can register `srv.Serve("jobs", &sched)`. See the [service lifecycle example](examples/withsrv/main.go).
 
 ## API at a glance
 

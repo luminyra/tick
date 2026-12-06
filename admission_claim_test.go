@@ -18,7 +18,8 @@ func TestOverlapWhileClaimResponseIsDelayed(t *testing.T) {
 		secondStartsAfter time.Duration // Zero for a skipped occurrence.
 	}{
 		{"skip", Skip, 1, Overlapped, 0},
-		{"queue", Queue, 1, Succeeded, time.Second + responseLag},
+		// A queued occurrence claims when it fires, not when it starts.
+		{"queue", Queue, 2, Succeeded, time.Second + responseLag},
 		{"concurrent", Concurrent, 2, Succeeded, 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

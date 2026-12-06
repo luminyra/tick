@@ -189,14 +189,15 @@ func (s *Spec) UnmarshalText(text []byte) error {
 }
 
 // Next returns the first scheduled instant strictly after after, in its
-// location. It searches up to five calendar years. Missing wall times coalesce
+// location. It searches up to eight calendar years, the longest gap between
+// leap days, so a February 29 schedule is never exhausted early. Missing wall times coalesce
 // at the forward clock change, and repeated wall times run on the first pass.
 func (s *Spec) Next(after time.Time) time.Time {
 	if s.fields[month].values == 0 {
 		return time.Time{}
 	}
 	wall := wallClock(after)
-	limit := wall.AddDate(5, 0, 0)
+	limit := wall.AddDate(8, 0, 0)
 	for wall = wall.Add(time.Second); !wall.After(limit); {
 		y, m, d := wall.Date()
 		h, min, sec := wall.Clock()
