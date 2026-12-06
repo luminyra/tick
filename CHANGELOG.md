@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A slow replica and a queued occurrence use the original claim deadline. The scheduler and shared claim store reject expired windows so completed runs cannot be claimed again.
+- Firings missed while a job waits for a global concurrency slot coalesce. The next firing advances from the time capacity becomes available.
+- A job deadline firing during result processing reports `TimedOut`. Shutdown interrupting a claim reports `Canceled` and preserves the cause.
+- `Event.Job` and `Event.Scheduled` identify the occurrence even when the job returns errors with its own attributes. Structured run errors include a `tick` log group.
+- Cron accepts positive steps up to the maximum `uint64` value. Extra fields point to the first unexpected field's byte offset.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added
