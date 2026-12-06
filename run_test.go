@@ -17,7 +17,6 @@ import (
 
 	"github.com/luminyra/conc"
 	"github.com/luminyra/errs"
-	"github.com/luminyra/obs"
 	"github.com/luminyra/resil"
 )
 
@@ -272,13 +271,21 @@ func TestReplicaClaimsSurviveCompletion(t *testing.T) {
 	})
 }
 
+// attrHandler adds LogAttrs to each record, as obs.NewHandler does.
+type attrHandler struct{ slog.Handler }
+
+func (h attrHandler) Handle(ctx context.Context, r slog.Record) error {
+	r.AddAttrs(LogAttrs(ctx)...)
+	return h.Handler.Handle(ctx, r)
+}
+
 func TestContextLogAttrs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		if got := LogAttrs(t.Context()); got != nil {
 			t.Errorf("attrs outside a job = %v", got)
 		}
 		var buf bytes.Buffer
-		log := slog.New(obs.NewHandler(slog.NewJSONHandler(&buf, nil), LogAttrs))
+		log := slog.New(attrHandler{slog.NewJSONHandler(&buf, nil)})
 		at := time.Now().Add(time.Second)
 		s := Scheduler{}
 		s.Add(Job{Name: "invoice", Schedule: Once(at), Run: func(ctx context.Context) error {

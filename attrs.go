@@ -4,8 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"time"
-
-	"github.com/luminyra/obs"
 )
 
 type runContextKey struct{}
@@ -17,7 +15,8 @@ type runInfo struct {
 }
 
 // LogAttrs extracts job, scheduled and run attributes from a job context for
-// use with [obs.NewHandler]. The run identifier is the occurrence's claim
+// use with github.com/luminyra/obs.NewHandler or any handler that adds
+// attributes from the context. The run identifier is the occurrence's claim
 // key. LogAttrs returns nil outside a scheduled run.
 func LogAttrs(ctx context.Context) []slog.Attr {
 	info, ok := ctx.Value(runContextKey{}).(runInfo)
@@ -30,5 +29,3 @@ func LogAttrs(ctx context.Context) []slog.Attr {
 		slog.String("run", info.key),
 	}
 }
-
-var _ obs.AttrFunc = LogAttrs
