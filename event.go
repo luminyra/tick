@@ -1,0 +1,25 @@
+package tick
+
+import "time"
+
+// Outcome describes what happened to one scheduled occurrence.
+type Outcome int
+
+const (
+	Succeeded        Outcome = iota // The job completed successfully.
+	Failed                          // Claim or Run failed, panicked, or called runtime.Goexit.
+	TimedOut                        // The job exceeded its Timeout.
+	Canceled                        // Scheduler shutdown canceled the occurrence.
+	Overlapped                      // The overlap policy skipped the occurrence.
+	ClaimedElsewhere                // Another replica claimed the occurrence.
+)
+
+// Event is delivered to Scheduler.Observe after a run finishes or is skipped.
+type Event struct {
+	Job       string
+	Scheduled time.Time
+	Started   time.Time     // When Run started; zero if Run was never called.
+	Duration  time.Duration // Time spent in Run.
+	Outcome   Outcome
+	Err       error // Wrapped cause with job and scheduled attributes, if any.
+}
