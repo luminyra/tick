@@ -29,7 +29,7 @@ tidy: ## Check module metadata in all modules
 	$(call in_modules,$(GO) mod tidy -diff)
 
 build: ## Build all modules
-	$(call in_modules,$(GO) build ./...)
+	$(call in_modules,$(GO) build -o /dev/null ./...)
 
 vet: ## Run go vet
 	$(call in_modules,$(GO) vet ./...)
