@@ -123,6 +123,10 @@ func parseField(def fieldDef, token string, pos int) (fieldSet, error) {
 				}
 			case !stepped:
 				hi = lo
+			case def.name == "weekday":
+				// N/step runs through Saturday. Include the Sunday alias
+				// only when the expression explicitly uses 7.
+				hi = max(lo, int(time.Saturday))
 			}
 		}
 		for n := lo; n <= hi; n += step {

@@ -21,7 +21,7 @@ func TestNextAgainstRobfig(t *testing.T) {
 		for _, expr := range []string{
 			"* * * * *", "0 9-17/2 * * Mon-Fri", "10,35,47 14 13 * Fri",
 			"5/13 4-55/3 17 * Jan,Feb,Dec *", "0 8 */2 * Tue", "@monthly",
-			"0 8 29 feb *", "0 0 30 2 *",
+			"0 8 29 feb *", "0 0 30 2 *", "0 7 * * MON/2",
 		} {
 			t.Run(zone+"/"+expr, func(t *testing.T) {
 				wantSchedule, err := reference.Parse(expr)
