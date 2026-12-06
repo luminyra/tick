@@ -35,6 +35,9 @@ func (s *Scheduler) execute(ctx context.Context, job Job, scheduled, next time.T
 			}
 			won, err := s.Claimer.Claim(ctx, info.key, next)
 			if err != nil {
+				if cause := context.Cause(ctx); cause != nil && errors.Is(err, cause) {
+					event.Outcome = Canceled
+				}
 				return fmt.Errorf("claim: %w", err)
 			}
 			if !won {
@@ -71,37 +74,44 @@ func invoke(ctx context.Context, job Job, event *Event) error {
 	event.Started = time.Now()
 	defer func() { event.Duration = time.Since(event.Started) }()
 
-	run := func(runCtx context.Context) error {
-		err := job.Run(runCtx)
-		if runCtx.Err() == nil {
+	var err error
+	if job.Timeout > 0 {
+		var timed context.Context
+		err = resil.Timeout(job.Timeout).Do(ctx, func(runCtx context.Context) error {
+			timed = runCtx
+			return job.Run(runCtx)
+		})
+		// The timeout can fire between Run returning and Timeout.Do examining
+		// its result. Read the child's settled cause after Do returns. Only
+		// the job's own deadline sets it to resil.ErrTimeout.
+		if context.Cause(timed) == resil.ErrTimeout {
+			event.Outcome = TimedOut
+			if err == nil {
+				err = timed.Err()
+			}
+			if !errors.Is(err, resil.ErrTimeout) {
+				// The parent may have stopped while Run was winding down.
+				err = errors.Join(resil.ErrTimeout, err)
+			}
 			return err
 		}
-		if context.Cause(runCtx) == resil.ErrTimeout {
-			event.Outcome = TimedOut
-		} else {
-			event.Outcome = Canceled
-		}
+	} else {
+		err = job.Run(ctx)
+	}
+	if ctx.Err() != nil {
+		event.Outcome = Canceled
 		if err == nil {
-			return runCtx.Err()
+			err = ctx.Err()
 		}
-		return err
 	}
-	if job.Timeout > 0 {
-		err := resil.Timeout(job.Timeout).Do(ctx, run)
-		// If shutdown arrived while the job was cleaning up after its own
-		// timeout, resil sees a canceled parent. Preserve the first cause.
-		if event.Outcome == TimedOut && !errors.Is(err, resil.ErrTimeout) {
-			return errors.Join(resil.ErrTimeout, err)
-		}
-		return err
-	}
-	return run(ctx)
+	return err
 }
 
 func (s *Scheduler) observe(event Event) {
 	if event.Err != nil {
+		job, scheduled := slog.String("job", event.Job), slog.Time("scheduled", event.Scheduled)
 		event.Err = errs.Wrap(event.Err, "tick: "+event.Job,
-			slog.String("job", event.Job), slog.Time("scheduled", event.Scheduled))
+			job, scheduled, slog.GroupAttrs("tick", job, scheduled))
 	}
 	if s.Observe != nil {
 		s.Observe(event)
