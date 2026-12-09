@@ -1,5 +1,5 @@
 // Command withsrv registers a scheduler as a service endpoint and stops the
-// service when the catalog refresh completes.
+// service when the product catalog refresh completes.
 package main
 
 import (
@@ -12,25 +12,27 @@ import (
 	"github.com/luminyra/tick"
 )
 
+func catalogRefresh(stop func()) tick.Job {
+	return tick.Job{
+		Name:     "refresh-catalog",
+		Schedule: tick.Every(50 * time.Millisecond),
+		Run: func(context.Context) error {
+			fmt.Println("product catalog refreshed")
+			stop()
+			return nil
+		},
+	}
+}
+
 func main() {
 	ctx, stop := srv.SignalContext(context.Background())
 	defer stop()
 
-	// region: withsrv
 	app := srv.New(srv.Config{})
 	var sched tick.Scheduler
-	sched.Add(tick.Job{
-		Name:     "refresh-catalog",
-		Schedule: tick.Every(50 * time.Millisecond),
-		Run: func(context.Context) error {
-			fmt.Println("catalog refreshed")
-			app.Stop()
-			return nil
-		},
-	})
+	sched.Add(catalogRefresh(app.Stop))
 	app.Add(srv.Serve("jobs", &sched))
 	if err := app.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
-	// endregion
 }
