@@ -9,6 +9,7 @@ import (
 
 	"github.com/luminyra/conc"
 	"github.com/luminyra/errs"
+	"github.com/luminyra/fp"
 )
 
 // Job describes a named task. Run should return when its context is canceled.
@@ -228,13 +229,13 @@ type jobLoop struct {
 	// semaphore. resumed marks the end of that wait for a late timer or claim.
 	waiting chan struct{}
 	resumed time.Time
-	queued  occurrence
+	queued  fp.Option[occurrence]
 }
 
 func (j *jobLoop) run(start time.Time) {
 	loc := start.Location()
-	at := j.next(start)
-	if at.IsZero() {
+	at, ok := j.next(start).Get()
+	if !ok {
 		return
 	}
 	timer := time.NewTimer(time.Until(at))
@@ -246,19 +247,18 @@ func (j *jobLoop) run(start time.Time) {
 		case <-timer.C:
 			// Every replica must use the same claim expiry for this
 			// occurrence, even when it coalesces later missed firings.
-			o := occurrence{scheduled: at, next: j.next(at.In(loc))}
-			coalesced := j.fire(o)
-			next := o.next
+			next := j.next(at.In(loc))
+			coalesced := j.fire(occurrence{scheduled: at, next: next.OrZero()})
 			now := time.Now().In(loc)
-			if !next.IsZero() && (coalesced || !next.After(now)) {
+			if candidate, exists := next.Get(); exists && (coalesced || !candidate.After(now)) {
 				// A late wake or a wait for capacity can span several firings.
 				// Resume from now after dispatching only the waiting run.
 				next = j.next(now)
 			}
-			if next.IsZero() {
+			at, ok = next.Get()
+			if !ok {
 				return
 			}
-			at = next
 			timer.Reset(time.Until(at))
 		}
 	}
@@ -286,9 +286,9 @@ func (j *jobLoop) fire(o occurrence) bool {
 	case !j.active || j.job.Overlap == Concurrent:
 		j.launch(o)
 		s.mu.Unlock()
-	case j.job.Overlap == Queue && j.queued.scheduled.IsZero():
+	case j.job.Overlap == Queue && j.queued.IsNone():
 		if s.Claimer == nil {
-			j.queued = o
+			j.queued = fp.Some(o)
 			s.mu.Unlock()
 			break
 		}
@@ -303,20 +303,20 @@ func (j *jobLoop) fire(o occurrence) bool {
 
 // next calls the job's schedule. A panic is logged and ends the schedule, so
 // a faulty Schedule stops its own job instead of the process.
-func (j *jobLoop) next(after time.Time) time.Time {
+func (j *jobLoop) next(after time.Time) fp.Option[time.Time] {
 	var at time.Time
 	if err := errs.Recover(func() { at = j.job.Schedule.Next(after) }); err != nil {
 		j.scheduler.logger().Error("tick: schedule panicked, job stopped", "job", j.job.Name, "error", err)
-		return time.Time{}
+		return fp.None[time.Time]()
 	}
-	return at
+	return fp.OptionOf(at, !at.IsZero())
 }
 
 // queue is called with the scheduler lock held, after a claim for o. The
 // active run may have finished while the claim was in flight; start o then.
 func (j *jobLoop) queue(o occurrence) {
 	if j.active {
-		j.queued = o
+		j.queued = fp.Some(o)
 	} else {
 		j.launch(o)
 	}
@@ -396,9 +396,9 @@ func (j *jobLoop) finish() {
 	s := j.scheduler
 	s.mu.Lock()
 	j.active = false
-	queued := j.queued
-	j.queued = occurrence{}
-	if queued.scheduled.IsZero() {
+	queued, ok := j.queued.Get()
+	j.queued = fp.None[occurrence]()
+	if !ok {
 		s.mu.Unlock()
 		return
 	}
