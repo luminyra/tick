@@ -25,7 +25,7 @@ tick runs scheduled jobs inside a Go service. Run a function at a fixed interval
 
 ## When to use it
 
-Use tick for recurring in-process work such as refreshing a cache, expiring sessions, or publishing a daily report. Schedules live in memory. If work must survive a process restart and replay missed runs, use a persistent job queue.
+Use tick for recurring in-process work such as refreshing the product catalog, scanning inventory, or publishing a daily order report. Schedules live in memory. If work must survive a process restart and replay missed runs, use a persistent job queue.
 
 ## Install
 
@@ -33,7 +33,7 @@ Use tick for recurring in-process work such as refreshing a cache, expiring sess
 go get github.com/luminyra/tick
 ```
 
-Requires Go 1.27 or later. The core imports the standard library and three Luminyra modules, `conc`, `errs` and `resil`. `LogAttrs` has the signature of `obs.AttrFunc`, so it works with `obs` without tick importing it.
+Requires Go 1.27 or later. The core imports the standard library and four Luminyra modules, `conc`, `errs`, `fp` and `resil`. `LogAttrs` has the signature of `obs.AttrFunc`, so it works with `obs` without tick importing it.
 
 ## Getting started
 
@@ -115,25 +115,25 @@ Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can
 `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
 
 <p align="center">
-  <a href="https://images.luminyra.dev/luminyra/github/tick/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/tick/demo.webp" alt="The export starts at 20 ms. At 40 ms the next occurrence reports Overlapped, then the original run reports Succeeded." width="760"></a>
+  <a href="https://images.luminyra.dev/luminyra/github/tick/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/tick/demo.webp" alt="The order report export starts at 20 ms. At 40 ms the next occurrence reports Overlapped, then the original run reports Succeeded." width="760"></a>
 </p>
 
 ### Coordinate replicas
 
-Set `Scheduler.Claimer` to an implementation shared by the replicas. It must atomically claim the key until at least the supplied expiry. The key is the job name, an `@`, and the scheduled instant in UTC RFC 3339 format, including fractional seconds when present. For example, two replicas running `billing` at midnight on December 7 both claim `billing@2026-12-07T00:00:00Z`.
+Set `Scheduler.Claimer` to an implementation shared by the replicas. It must atomically claim the key until at least the supplied expiry. The key is the job name, an `@`, and the scheduled instant in UTC RFC 3339 format, including fractional seconds when present. For example, two replicas running `settle-payments` at midnight on December 7 both claim `settle-payments@2026-12-07T00:00:00Z`.
 
 Each occurrence has a fixed claim deadline, the immediate successor of its scheduled time or 24 hours after its final firing. A late replica uses the same deadline as an on-time replica. A queued occurrence claims when it fires, so it holds its claim however long the previous run takes. The store must check its own clock in the same atomic operation that records the claim and reject requests at or past that deadline. Retain successful claims until at least the deadline, even if the job finishes sooner.
 
 An expired window or a storage error reports `Failed` and skips the job. A losing replica reports `ClaimedElsewhere`. If shutdown interrupts a claim and the store returns the cancellation error, the outcome is `Canceled`.
 
-Choose a common wall-clock schedule or the same `Once` instant on all replicas. Each `Every` schedule takes its initial phase from its own scheduler's start. See the [two-replica example](examples/claim/main.go).
+Choose a common wall-clock schedule or the same `Once` instant on all replicas. Each `Every` schedule takes its initial phase from its own scheduler's start. See the [two-replica example](example_test.go).
 
 ### Observe outcomes and enrich logs
 
 ```go
 logger := slog.New(obs.NewHandler(slog.NewJSONHandler(os.Stdout, nil), tick.LogAttrs))
 // In Job.Run, use the context supplied by tick.
-logger.InfoContext(ctx, "report published")
+logger.InfoContext(ctx, "order report published")
 ```
 
 Inside a job, records carry `job`, `scheduled` and `run` attributes. Set `Scheduler.Observe` to collect events with scheduled and actual start times, duration, outcome and error. Use `Event.Job` and `Event.Scheduled` as the authoritative identity. Structured run errors include a `tick` log group with both fields. The flat keys follow the usual `errs` precedence and can contain the underlying operation’s attributes. Observers run synchronously and may be called concurrently, so keep them quick and protect shared state. Without an observer, failures and timeouts go to `Scheduler.Logger` or `slog.Default()`. A panic in `Observe` is recovered and logged there too.
@@ -161,9 +161,11 @@ Calendar schedules search up to eight years for a matching wall-clock time, enou
 
 ## Development
 
-`make check` checks formatting and module metadata, builds and vets all modules, runs shuffled race tests, enforces 95% library statement coverage, fuzzes `Parse` and runs the examples. The scheduler tests use `testing/synctest`. A separate test module compares `Next` with robfig/cron and checks intentional daylight saving differences. To fuzz for longer, run `make fuzz FUZZTIME=1m`.
+`make check` checks formatting and module metadata, builds and vets all modules, runs shuffled race tests, enforces 95% library statement coverage, fuzzes `Parse` and runs the examples. The scheduler tests use `testing/synctest`. To fuzz for longer, run `make fuzz FUZZTIME=1m`.
 
-Run `make examples` to try [fixed intervals](examples/basic/main.go), [skipping overlaps](examples/overlap/main.go), [cross-replica claims](examples/claim/main.go) and [service shutdown](examples/withsrv/main.go). Use `make bench` to measure `Next` on frequent, sparse and impossible expressions.
+Cron tests compare `Next` with sequences recorded from robfig/cron v3.0.1 in [testdata/cron_reference.tsv](testdata/cron_reference.tsv). Separate cases cover tick's behavior when daylight saving transitions skip or repeat a local time. The root module and its tests depend only on the Go standard library and Luminyra packages.
+
+Run `make examples` to check the [inventory scans, order report overlap, and replica claims](example_test.go) and run the [service lifecycle example](examples/withsrv/main.go). Use `make bench` to measure `Next` on frequent, sparse and impossible expressions.
 
 ## Versioning
 

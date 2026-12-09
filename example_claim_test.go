@@ -1,4 +1,4 @@
-package main
+package tick_test
 
 import (
 	"testing"
