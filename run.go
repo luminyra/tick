@@ -9,6 +9,7 @@ import (
 
 	"github.com/luminyra/conc"
 	"github.com/luminyra/errs"
+	"github.com/luminyra/fp"
 	"github.com/luminyra/resil"
 )
 
@@ -63,10 +64,10 @@ func (j *jobLoop) info(o occurrence) runInfo {
 	}
 }
 
-func (s *Scheduler) claim(ctx context.Context, info runInfo, expires time.Time) (Outcome, error) {
-	if expires.IsZero() {
-		expires = info.scheduled.Add(24 * time.Hour)
-	}
+func (s *Scheduler) claim(ctx context.Context, info runInfo, next time.Time) (Outcome, error) {
+	expires := fp.OptionOf(next, !next.IsZero()).OrFunc(func() time.Time {
+		return info.scheduled.Add(24 * time.Hour)
+	})
 	if !time.Now().Before(expires) {
 		return Failed, fmt.Errorf("claim window expired at %s", expires.UTC().Format(time.RFC3339Nano))
 	}
