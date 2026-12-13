@@ -43,6 +43,14 @@ func (j *jobLoop) execute(o occurrence) {
 			event.Outcome = Canceled
 			return cause
 		}
+		if j.holder != nil {
+			var release func(context.Context) error
+			event.Outcome, release, err = j.hold(ctx)
+			if event.Outcome != Succeeded {
+				return err
+			}
+			defer j.release(release)
+		}
 		return invoke(context.WithValue(ctx, runContextKey{}, info), job, &event)
 	}, func(err error, p *conc.Panic) {
 		if p != nil {
@@ -83,6 +91,42 @@ func (s *Scheduler) claim(ctx context.Context, info runInfo, next time.Time) (Ou
 		return ClaimedElsewhere, nil
 	}
 	return Succeeded, nil
+}
+
+// hold takes the job's cross-replica lease for one run, which cannot outlast
+// the job's Timeout. Another replica's lease in force makes the occurrence
+// Overlapped.
+func (j *jobLoop) hold(ctx context.Context) (Outcome, func(context.Context) error, error) {
+	release, ok, err := j.holder.Hold(ctx, j.job.Name, time.Now().Add(j.job.Timeout))
+	switch {
+	case err != nil:
+		outcome := Failed
+		if cause := context.Cause(ctx); cause != nil && errors.Is(err, cause) {
+			outcome = Canceled
+		}
+		return outcome, nil, fmt.Errorf("hold: %w", err)
+	case !ok:
+		return Overlapped, nil, nil
+	}
+	return Succeeded, release, nil
+}
+
+// release gives up the lease after the run, however it ended. A failure is
+// only logged: the lease lapses at its expiry anyway, so release gets at
+// most the job's Timeout, even during a forced shutdown.
+func (j *jobLoop) release(release func(context.Context) error) {
+	if release == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(j.ctx), j.job.Timeout)
+	defer cancel()
+	var err error
+	if p := errs.Recover(func() { err = release(ctx) }); p != nil {
+		err = p
+	}
+	if err != nil {
+		j.scheduler.logger().Error("tick: releasing the job lease failed", "job", j.job.Name, "error", err)
+	}
 }
 
 func invoke(ctx context.Context, job Job, event *Event) error {

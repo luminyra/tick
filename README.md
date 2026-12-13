@@ -110,6 +110,8 @@ Cron fields are minute, hour, day of month, month and weekday, optionally preced
 | `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. With a `Claimer`, the pending occurrence claims when it fires. Further occurrences report `Overlapped` while the slot is occupied |
 | `tick.Concurrent` | Admit another run |
 
+The overlap policy applies within one scheduler. With a `Claimer`, replicas arbitrate each occurrence, not the job as a whole: while one replica is still running an occurrence, another replica can claim and start the next one. To extend `Skip` across replicas, use a `Claimer` that also implements `tick.Holder` and give the job a `Timeout`; see [Coordinate replicas](#coordinate-replicas).
+
 Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`, and each firing merged into the waiting run reports `Overlapped`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7. While slots are available, a slow claim follows the job's chosen overlap policy.
 
 `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
@@ -123,6 +125,14 @@ Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can
 Set `Scheduler.Claimer` to an implementation shared by the replicas. It must atomically claim the key until at least the supplied expiry. The key is the job name, an `@`, and the scheduled instant in UTC RFC 3339 format, including fractional seconds when present. For example, two replicas running `settle-payments` at midnight on December 7 both claim `settle-payments@2026-12-07T00:00:00Z`.
 
 Each occurrence has a fixed claim deadline, the immediate successor of its scheduled time or 24 hours after its final firing. A late replica uses the same deadline as an on-time replica. A queued occurrence claims when it fires, so it holds its claim however long the previous run takes. The store must check its own clock in the same atomic operation that records the claim and reject requests at or past that deadline. Retain successful claims until at least the deadline, even if the job finishes sooner.
+
+A claim covers one occurrence. It does not stop another replica from running the next occurrence while this one is still running. For that, the `Claimer` can also implement `tick.Holder`:
+
+```go
+Hold(ctx context.Context, job string, expires time.Time) (release func(context.Context) error, ok bool, err error)
+```
+
+A `Skip` job with a positive `Timeout` then holds a lease on its name for each run. After winning the claim and a concurrency slot, the replica calls `Hold` with `expires` set to its local time plus the job's `Timeout`, and reports `Overlapped` without running if another replica's lease is still in force. Because a run cannot outlast its `Timeout`, the lease needs no renewal. tick calls `release` when the run ends, whether it succeeds, fails, panics or times out, and only logs a failed release. A replica that crashes holds the lease until it expires, so another replica resumes at the first occurrence after that. This assumes that replica clocks agree to well within the `Timeout` and that jobs return when their context ends. A `Skip` job without a `Timeout` holds no lease, and `Start` logs a warning for it. `tick.MemoryClaimer` implements both interfaces in memory for tests and for schedulers in one process.
 
 An expired window or a storage error reports `Failed` and skips the job. A losing replica reports `ClaimedElsewhere`. If shutdown interrupts a claim and the store returns the cancellation error, the outcome is `Canceled`.
 
@@ -155,7 +165,8 @@ Calendar schedules search up to eight years for a matching wall-clock time, enou
 | Register work | `Scheduler.Add`, `Job`, `Overlap` |
 | Run standalone | `Scheduler.Run` |
 | Manage lifecycle | `Scheduler.Start`, `Wait`, `Shutdown`, `Close` |
-| Deduplicate a scheduled occurrence | `Claimer.Claim` |
+| Deduplicate a scheduled occurrence | `Claimer.Claim`, `MemoryClaimer` |
+| Keep a job's runs from overlapping across replicas | `Holder.Hold` |
 | Collect outcomes | `Scheduler.Observe`, `Event`, `Outcome` |
 | Add run attributes to slog | `LogAttrs` with `obs.NewHandler` |
 

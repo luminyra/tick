@@ -8,6 +8,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `Holder`, an optional extension of `Claimer`. When `Scheduler.Claimer` implements it, a `Skip` job with a positive `Timeout` holds a lease on its name, lasting the `Timeout`, for each run, so no replica starts it while another replica is still running it; such occurrences report `Overlapped`. `Start` logs a warning for each `Skip` job without a `Timeout`, which gets no lease. Claimers that do not implement `Holder` behave as before.
+- `MemoryClaimer`, an in-memory `Claimer` and `Holder` for tests and schedulers in one process.
+
 - `Scheduler.ShutdownTimeout` bounds the graceful drain that `Run` performs when its context ends. Zero keeps waiting for every started run.
 
 ### Changed
@@ -18,6 +21,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Behavior change:** `Start` returns an error for a negative `MaxConcurrent` instead of panicking, like its other configuration errors.
 - `Add` panics on a zero `Spec`, such as a configuration field that was never set, instead of registering a job that never runs.
 - A timer waits at most a minute before checking the wall clock again, so a wall-clock change or a suspended machine delays a firing by at most that much instead of by the size of the change.
+- The `Overlap`, `Claimer` and README documentation state that the overlap policy applies within one scheduler unless the `Claimer` implements `Holder`: a claim covers one occurrence, so another replica can otherwise start the next occurrence while a run is still active.
 
 ### Fixed
 
@@ -34,6 +38,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.1.0] - 2026-12-06
 
 ### Added
+
+- `Holder`, an optional extension of `Claimer`. When `Scheduler.Claimer` implements it, a `Skip` job with a positive `Timeout` holds a lease on its name, lasting the `Timeout`, for each run, so no replica starts it while another replica is still running it; such occurrences report `Overlapped`. `Start` logs a warning for each `Skip` job without a `Timeout`, which gets no lease. Claimers that do not implement `Holder` behave as before.
+- `MemoryClaimer`, an in-memory `Claimer` and `Holder` for tests and schedulers in one process.
 
 - Fixed intervals, daily and weekly wall times, one-shot schedules and per-job time zones.
 - Five- and six-field cron with text encoding for configuration, calendar presets and explicit behavior across daylight saving changes.

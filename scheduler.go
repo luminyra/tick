@@ -23,10 +23,18 @@ type Job struct {
 
 // Overlap controls what happens when a job's previous run is still active.
 // Claiming and waiting for a concurrency slot count as part of an active run.
+//
+// The policy applies within one Scheduler. A [Claimer] arbitrates each
+// occurrence, not the job as a whole, so while one replica is still running
+// an occurrence, another replica can claim and start the next one. Skip
+// extends across replicas when the Claimer also implements [Holder] and the
+// job has a Timeout, which bounds the lease it holds while it runs.
 type Overlap int
 
 const (
-	// Skip reports an Overlapped event for each firing while the job is active.
+	// Skip reports an Overlapped event for each firing while the job is
+	// active in this Scheduler, or, with a [Holder] and a Timeout, on any
+	// replica.
 	Skip Overlap = iota
 	// Queue retains the first pending firing and reports later ones as Overlapped.
 	Queue
@@ -101,7 +109,9 @@ func (s *Scheduler) Add(jobs ...Job) {
 
 // Start starts a timer loop for each job. The startup context supplies values
 // to runs. Its cancellation after Start has returned does not stop them.
-// Start returns an error for a negative MaxConcurrent.
+// Start returns an error for a negative MaxConcurrent. When the Claimer
+// implements [Holder], it logs a warning for each Skip job without a
+// Timeout, as such a job can overlap across replicas.
 func (s *Scheduler) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,8 +137,17 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	s.endAdmit = endAdmit
 	s.stop = make(chan struct{})
 	start := time.Now().In(loc)
+	holder, _ := s.Claimer.(Holder)
 	for _, job := range s.jobs {
 		loop := &jobLoop{scheduler: s, job: job, ctx: ctx, admit: admit, slots: slots}
+		if holder != nil && job.Overlap == Skip {
+			if job.Timeout > 0 {
+				loop.holder = holder
+			} else {
+				s.logger().Warn("tick: Skip without Timeout applies only within this replica; set Job.Timeout to hold a lease across replicas",
+					"job", job.Name)
+			}
+		}
 		s.work.Go(func() { loop.run(start) })
 	}
 	return nil
@@ -239,6 +258,7 @@ type jobLoop struct {
 	ctx       context.Context
 	admit     context.Context // Like ctx, but also ends when shutdown begins.
 	slots     *conc.Semaphore
+	holder    Holder // Set for a Skip job with a Timeout when the Claimer can hold leases.
 	active    bool
 	// waiting is non-nil only while a worker is blocked on the global
 	// semaphore. resumed marks the end of that wait for a late timer or claim.
