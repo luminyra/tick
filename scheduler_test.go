@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -298,6 +299,7 @@ func TestSchedulerValidation(t *testing.T) {
 		{Run: valid.Run, Schedule: valid.Schedule},
 		{Name: "bad", Run: valid.Run},
 		{Name: "bad", Run: valid.Run, Schedule: (*Spec)(nil)},
+		{Name: "bad", Run: valid.Run, Schedule: &Spec{}}, // a configuration field never set
 		{Name: "bad", Run: valid.Run, Schedule: schedulerRule(nil)},
 		{Name: "bad", Schedule: valid.Schedule},
 		{"bad", valid.Schedule, valid.Run, Concurrent + 1, 0},
@@ -316,7 +318,10 @@ func TestSchedulerValidation(t *testing.T) {
 		t.Fatalf("Start(canceled) = %v", err)
 	}
 	s.MaxConcurrent = -1
-	panics(func() { s.Start(t.Context()) })
+	if err := s.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "negative MaxConcurrent") {
+		t.Fatalf("Start with a negative MaxConcurrent = %v", err)
+	}
+	s.MaxConcurrent = 0
 	s.Close()
 	panics(func() { s.Add(valid) })
 	if err := s.Start(t.Context()); err == nil {

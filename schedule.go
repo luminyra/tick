@@ -26,6 +26,13 @@ func nilSchedule(s Schedule) bool {
 	return false
 }
 
+// A zero Spec, such as a configuration field that was never set, never
+// fires. Reject it at registration instead of letting the job sit idle.
+func uninitializedSpec(s Schedule) bool {
+	spec, ok := s.(*Spec)
+	return ok && spec.text == ""
+}
+
 type scheduleFunc func(time.Time) time.Time
 
 func (f scheduleFunc) Next(after time.Time) time.Time { return f(after) }

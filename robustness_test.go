@@ -195,6 +195,43 @@ func TestQueuedClaimOutcomes(t *testing.T) {
 	}
 }
 
+// TestNonAdvancingScheduleStopsItsJob checks that a Schedule returning an
+// instant that is not strictly after its argument stops its job instead of
+// making it fire in a busy loop.
+func TestNonAdvancingScheduleStopsItsJob(t *testing.T) {
+	for name, next := range map[string]func(time.Time) time.Time{
+		"same instant": func(after time.Time) time.Time { return after },
+		"earlier":      func(after time.Time) time.Time { return after.Truncate(time.Hour) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs syncBuffer
+				runs := 0
+				s := Scheduler{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+				calls := 0
+				s.Add(Job{Name: "stuck", Run: func(context.Context) error { runs++; return nil },
+					Schedule: schedulerRule(func(after time.Time) time.Time {
+						if calls++; calls == 1 {
+							return after.Add(time.Second)
+						}
+						return next(after)
+					})})
+				startScheduler(t, &s)
+				waitForTick(time.Hour)
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if runs != 1 || calls != 2 {
+					t.Errorf("ran %d times with %d schedule calls, want 1 and 2", runs, calls)
+				}
+				if !strings.Contains(logs.String(), "tick: schedule did not advance, job stopped") || !strings.Contains(logs.String(), "job=stuck") {
+					t.Errorf("missing log:\n%s", logs.String())
+				}
+			})
+		})
+	}
+}
+
 // TestJobPanicLogsStackAsAttribute checks that a job's panic is logged with
 // a single-line message and the stack of the goroutine that panicked as its
 // own attribute.

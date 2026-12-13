@@ -55,8 +55,8 @@ type Scheduler struct {
 	work     sync.WaitGroup
 }
 
-// Add registers jobs atomically. It panics on invalid jobs, duplicate names,
-// or registration after Start or shutdown.
+// Add registers jobs atomically. It panics on invalid jobs, including a zero
+// [Spec], duplicate names, or registration after Start or shutdown.
 func (s *Scheduler) Add(jobs ...Job) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,6 +70,8 @@ func (s *Scheduler) Add(jobs ...Job) {
 			panic("tick: empty job name")
 		case nilSchedule(job.Schedule):
 			panic("tick: nil schedule for " + job.Name)
+		case uninitializedSpec(job.Schedule):
+			panic("tick: uninitialized Spec for " + job.Name)
 		case job.Run == nil:
 			panic("tick: nil Run for " + job.Name)
 		case job.Overlap < Skip || job.Overlap > Concurrent:
@@ -94,6 +96,7 @@ func (s *Scheduler) Add(jobs ...Job) {
 
 // Start starts a timer loop for each job. The startup context supplies values
 // to runs. Its cancellation after Start has returned does not stop them.
+// Start returns an error for a negative MaxConcurrent.
 func (s *Scheduler) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -104,7 +107,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 		return errs.Wrap(err, "tick: start")
 	}
 	if s.MaxConcurrent < 0 {
-		panic("tick: negative MaxConcurrent")
+		return errs.New("tick: negative MaxConcurrent")
 	}
 	var slots *conc.Semaphore
 	if s.MaxConcurrent > 0 {
@@ -320,12 +323,19 @@ func (j *jobLoop) fire(o occurrence) bool {
 	return false
 }
 
-// next calls the job's schedule. A panic is logged and ends the schedule, so
-// a faulty Schedule stops its own job instead of the process.
+// next calls the job's schedule. A panic, or an instant that is not strictly
+// after its argument, is logged and ends the schedule, so a faulty Schedule
+// stops its own job instead of the process, and cannot make it fire in a
+// busy loop.
 func (j *jobLoop) next(after time.Time) fp.Option[time.Time] {
 	var at time.Time
 	if err := errs.Recover(func() { at = j.job.Schedule.Next(after) }); err != nil {
 		j.scheduler.logger().Error("tick: schedule panicked, job stopped", "job", j.job.Name, "error", err)
+		return fp.None[time.Time]()
+	}
+	if !at.IsZero() && !at.After(after) {
+		j.scheduler.logger().Error("tick: schedule did not advance, job stopped", "job", j.job.Name,
+			"after", after, "next", at)
 		return fp.None[time.Time]()
 	}
 	return fp.OptionOf(at, !at.IsZero())

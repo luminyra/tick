@@ -11,10 +11,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Behavior change:** `Every(d)` aligns runs to multiples of `d` counted from Go's zero time instead of starting one interval after the scheduler starts. The first run now falls on the next grid point, so it can come sooner than `d` after startup, and `Every(24 * time.Hour)` runs at midnight UTC. After a late wake-up or a wait for a concurrency slot, the job resumes at the next grid point. Use a cron expression for local wall-clock alignment.
 - **Behavior change:** a firing merged into a run that is waiting for a concurrency slot now reports `Overlapped`, as the `Overlap` and `Outcome` documentation already stated. Before, it produced no event.
 - **Behavior change:** when a job or a `Claimer` panics, `Event.Err` has a single-line message (`tick: <job>: panic: <value>`) and carries the panicking goroutine's stack as its `stack` log attribute. Before, the message embedded the whole stack. The error still matches the `conc.Panic`.
+- **Behavior change:** `Start` returns an error for a negative `MaxConcurrent` instead of panicking, like its other configuration errors.
+- `Add` panics on a zero `Spec`, such as a configuration field that was never set, instead of registering a job that never runs.
 - A timer waits at most a minute before checking the wall clock again, so a wall-clock change or a suspended machine delays a firing by at most that much instead of by the size of the change.
 
 ### Fixed
 
+- A `Schedule` that returns an instant not strictly after its argument is logged and stops its job, as a panicking `Schedule` does. Before, the job fired in a busy loop.
 - `Every` combined with `Scheduler.Claimer` now deduplicates across replicas started at different times. Previously each replica derived its instants from its own start, so every claim key was unique and all replicas ran every occurrence. The `Claimer` documentation states that schedules must produce the same instants on every replica.
 
 ## [0.1.1] - 2026-12-09
@@ -37,6 +40,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Requires Go 1.27 or later. The core depends on conc, errs and resil. `LogAttrs` matches `obs.AttrFunc` without importing obs.
 
 ### Fixed
+
+- A `Schedule` that returns an instant not strictly after its argument is logged and stops its job, as a panicking `Schedule` does. Before, the job fired in a busy loop.
 
 - A queued occurrence claims when it fires instead of when the previous run finishes, so a long previous run no longer makes it fail with an expired claim window.
 - Graceful shutdown no longer starts runs that were still waiting for a concurrency slot. They report `Canceled`.
