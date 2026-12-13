@@ -274,6 +274,7 @@ func (j *jobLoop) fire(o occurrence) bool {
 	case j.waiting != nil:
 		ready := j.waiting
 		s.mu.Unlock()
+		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
 		select {
 		case <-ready:
 		case <-s.stop:
@@ -282,6 +283,7 @@ func (j *jobLoop) fire(o occurrence) bool {
 	case !o.scheduled.After(j.resumed):
 		// The waiter got its slot before the timer loop was scheduled.
 		s.mu.Unlock()
+		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
 		return true
 	case !j.active || j.job.Overlap == Concurrent:
 		j.launch(o)

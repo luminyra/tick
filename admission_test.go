@@ -108,7 +108,7 @@ func TestDelayedClaimDoesNotReplayQuotaBacklog(t *testing.T) {
 				t.Fatal(err)
 			}
 			close(events)
-			var skipped, ran int
+			var skipped, merged, ran int
 			for e := range events {
 				if e.Job != "work" {
 					continue
@@ -116,14 +116,16 @@ func TestDelayedClaimDoesNotReplayQuotaBacklog(t *testing.T) {
 				switch {
 				case e.Scheduled.Equal(first) && e.Outcome == Overlapped && e.Started.IsZero():
 					skipped++
+				case e.Scheduled.Equal(base.Add(3*time.Second)) && e.Outcome == Overlapped && e.Started.IsZero():
+					merged++ // fired while the second occurrence waited for the slot
 				case e.Scheduled.Equal(base.Add(2*time.Second)) && e.Outcome == Succeeded:
 					ran++
 				default:
 					t.Fatalf("unexpected event %+v", e)
 				}
 			}
-			if skipped != 1 || ran != 1 {
-				t.Fatalf("release after slot=%v: skipped %d, ran %d", releaseAfterSlot, skipped, ran)
+			if skipped != 1 || merged != 1 || ran != 1 {
+				t.Fatalf("release after slot=%v: skipped %d, merged %d, ran %d", releaseAfterSlot, skipped, merged, ran)
 			}
 		})
 	}
@@ -141,7 +143,12 @@ func TestLateTimerAfterSlotAdmission(t *testing.T) {
 			}
 			return after.Add(time.Second)
 		})
-		s := Scheduler{MaxConcurrent: 1}
+		var merged []time.Time
+		s := Scheduler{MaxConcurrent: 1, Observe: func(e Event) {
+			if e.Outcome == Overlapped {
+				merged = append(merged, e.Scheduled)
+			}
+		}}
 		s.Add(Job{Name: "late", Schedule: rule, Overlap: Concurrent, Run: func(context.Context) error {
 			starts <- time.Now()
 			<-release
@@ -155,6 +162,10 @@ func TestLateTimerAfterSlotAdmission(t *testing.T) {
 		synctest.Wait()
 		if n := len(starts); n != 2 {
 			t.Errorf("late timer replayed a firing: %d runs, want 2", n)
+		}
+		// The late firing is merged with the admitted run and reported.
+		if len(merged) != 1 || !merged[0].Equal(base.Add(3*time.Second)) {
+			t.Errorf("Overlapped events for %v, want one for the late firing at 3s", merged)
 		}
 		waitForTick(time.Second)
 		if n := len(starts); n != 3 {

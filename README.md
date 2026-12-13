@@ -110,7 +110,7 @@ Cron fields are minute, hour, day of month, month and weekday, optionally preced
 | `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. With a `Claimer`, the pending occurrence claims when it fires. Further occurrences report `Overlapped` while the slot is occupied |
 | `tick.Concurrent` | Admit another run |
 
-Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7. While slots are available, a slow claim follows the job's chosen overlap policy.
+Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`, and each firing merged into the waiting run reports `Overlapped`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7. While slots are available, a slow claim follows the job's chosen overlap policy.
 
 `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
 
