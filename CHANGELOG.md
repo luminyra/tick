@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+Released as `v0.2.0`.
+
 ### Added
 
 - `Holder`, an optional extension of `Claimer`. When `Scheduler.Claimer` implements it, a `Skip` job with a positive `Timeout` holds a lease on its name, lasting the `Timeout`, for each run, so no replica starts it while another replica is still running it; such occurrences report `Overlapped`. `Start` logs a warning for each `Skip` job without a `Timeout`, which gets no lease. Claimers that do not implement `Holder` behave as before.
