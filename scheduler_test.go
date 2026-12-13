@@ -284,6 +284,35 @@ func TestSchedulerRun(t *testing.T) {
 	}
 }
 
+// TestRunShutdownTimeout checks that ShutdownTimeout bounds the drain Run
+// performs when its context ends, and then cancels the active run.
+func TestRunShutdownTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stopped := make(chan time.Time, 1)
+		s := Scheduler{ShutdownTimeout: 5 * time.Second}
+		s.Add(Job{Name: "stubborn", Schedule: Once(time.Now().Add(time.Second)), Run: func(ctx context.Context) error {
+			<-ctx.Done() // only a forced stop ends it
+			stopped <- time.Now()
+			return ctx.Err()
+		}})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- s.Run(ctx) }()
+		waitForTick(2 * time.Second)
+		begin := time.Now()
+		cancel()
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) != 5*time.Second {
+			t.Fatalf("Run = %v after %v, want DeadlineExceeded after 5s", err, time.Since(begin))
+		}
+		if at := <-stopped; !at.Equal(begin.Add(5 * time.Second)) {
+			t.Fatalf("the run was canceled at %v, want when the timeout elapsed", at)
+		}
+		if err := s.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestSchedulerValidation(t *testing.T) {
 	valid := Job{"valid", Every(time.Second), func(context.Context) error { return nil }, Skip, 0}
 	panics := func(fn func()) {

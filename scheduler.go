@@ -44,6 +44,11 @@ type Scheduler struct {
 	Claimer       Claimer        // Optional cross-replica claim for each occurrence.
 	Observe       func(Event)    // Synchronous callback. Must be fast and concurrency-safe.
 	Logger        *slog.Logger   // Logs failures, and panics in Observe or a Schedule. Defaults to slog.Default().
+	// ShutdownTimeout bounds the graceful drain that Run performs when its
+	// context ends. When it elapses, Run cancels the active runs and returns
+	// without waiting for them, as Shutdown does. Zero, or a negative value,
+	// waits for every started run.
+	ShutdownTimeout time.Duration
 
 	mu       sync.Mutex
 	jobs     map[string]Job
@@ -165,8 +170,9 @@ func (s *Scheduler) Close() error {
 	return nil
 }
 
-// Run starts the scheduler and gracefully drains it when ctx ends. Calling
-// Shutdown or Close from another goroutine also unblocks Run.
+// Run starts the scheduler and gracefully drains it when ctx ends, for at
+// most ShutdownTimeout if it is set. Calling Shutdown or Close from another
+// goroutine also unblocks Run.
 func (s *Scheduler) Run(ctx context.Context) error {
 	if err := s.Start(ctx); err != nil {
 		return err
@@ -176,7 +182,13 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	s.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return s.Shutdown(context.WithoutCancel(ctx))
+		drain := context.WithoutCancel(ctx)
+		if s.ShutdownTimeout > 0 {
+			var cancel context.CancelFunc
+			drain, cancel = context.WithTimeout(drain, s.ShutdownTimeout)
+			defer cancel()
+		}
+		return s.Shutdown(drain)
 	case <-done:
 		return nil
 	}

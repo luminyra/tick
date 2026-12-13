@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `Scheduler.ShutdownTimeout` bounds the graceful drain that `Run` performs when its context ends. Zero keeps waiting for every started run.
+
 ### Changed
 
 - **Behavior change:** `Every(d)` aligns runs to multiples of `d` counted from Go's zero time instead of starting one interval after the scheduler starts. The first run now falls on the next grid point, so it can come sooner than `d` after startup, and `Every(24 * time.Hour)` runs at midnight UTC. After a late wake-up or a wait for a concurrency slot, the job resumes at the next grid point. Use a cron expression for local wall-clock alignment.
