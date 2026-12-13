@@ -93,14 +93,14 @@ Use `Parse` for user input. Its errors include the field name and zero-based byt
 
 | Rule | Meaning |
 | --- | --- |
-| `tick.Every(15 * time.Minute)` | Every 15 elapsed minutes, starting one interval after startup |
+| `tick.Every(15 * time.Minute)` | Every 15 minutes on a fixed UTC grid (:00, :15, :30, :45), starting at the next grid point after startup |
 | `tick.Daily(8, 30)` | Every day at 08:30 |
 | `tick.Weekly(time.Monday, 9, 0)` | Mondays at 09:00 |
 | `tick.Once(at)` | The instant `at`, if it is still ahead |
 | `tick.MustParse("*/10 * * * * *")` | Every tenth second |
 | `tick.MustParse("0 9 1 * MON")` | At 09:00 on the first of the month and on every Monday |
 
-Cron fields are minute, hour, day of month, month and weekday, optionally preceded by seconds. Each field supports `*`, lists, ranges and steps. Months and weekdays accept English abbreviations. Sunday is 0 or 7. Presets are `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly`. For a fixed duration use `Every`. The extensions `L`, `W` and `#` are unsupported.
+Cron fields are minute, hour, day of month, month and weekday, optionally preceded by seconds. Each field supports `*`, lists, ranges and steps. Months and weekdays accept English abbreviations. Sunday is 0 or 7. Presets are `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly`. For a fixed duration use `Every`. Its runs fall on multiples of the interval counted from Go's zero time, so `Every(24 * time.Hour)` runs at midnight UTC. Use a cron expression to align with local wall-clock times. The extensions `L`, `W` and `#` are unsupported.
 
 ### Choose how to handle slow jobs
 
@@ -110,7 +110,7 @@ Cron fields are minute, hour, day of month, month and weekday, optionally preced
 | `tick.Queue` | Keep one pending occurrence and start it when the previous run finishes. With a `Claimer`, the pending occurrence claims when it fires. Further occurrences report `Overlapped` while the slot is occupied |
 | `tick.Concurrent` | Admit another run |
 
-Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7.5. While slots are available, a slow claim follows the job's chosen overlap policy.
+Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can have one run waiting for a slot. Firings missed during that wait coalesce, including with `Concurrent`. For example, if a one-second job waits from second 2 to second 6.5, it runs once when admitted and is next due at second 7. While slots are available, a slow claim follows the job's chosen overlap policy.
 
 `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
 
@@ -126,7 +126,7 @@ Each occurrence has a fixed claim deadline, the immediate successor of its sched
 
 An expired window or a storage error reports `Failed` and skips the job. A losing replica reports `ClaimedElsewhere`. If shutdown interrupts a claim and the store returns the cancellation error, the outcome is `Canceled`.
 
-Choose a common wall-clock schedule or the same `Once` instant on all replicas. Each `Every` schedule takes its initial phase from its own scheduler's start. See the [two-replica example](example_test.go).
+Deduplication requires every replica to compute the same scheduled instants. `Every`, the calendar schedules and the same `Once` instant do so, given the same location for calendar schedules. A custom `Schedule` must derive its instants from absolute time, not from the scheduler's start. See the [two-replica example](example_test.go).
 
 ### Observe outcomes and enrich logs
 

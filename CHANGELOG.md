@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavior change:** `Every(d)` aligns runs to multiples of `d` counted from Go's zero time instead of starting one interval after the scheduler starts. The first run now falls on the next grid point, so it can come sooner than `d` after startup, and `Every(24 * time.Hour)` runs at midnight UTC. After a late wake-up or a wait for a concurrency slot, the job resumes at the next grid point. Use a cron expression for local wall-clock alignment.
+
+### Fixed
+
+- `Every` combined with `Scheduler.Claimer` now deduplicates across replicas started at different times. Previously each replica derived its instants from its own start, so every claim key was unique and all replicas ran every occurrence. The `Claimer` documentation states that schedules must produce the same instants on every replica.
+
 ## [0.1.1] - 2026-12-09
 
 ### Changed

@@ -31,11 +31,18 @@ type scheduleFunc func(time.Time) time.Time
 func (f scheduleFunc) Next(after time.Time) time.Time { return f(after) }
 
 // Every schedules runs a fixed duration apart. The interval must be positive.
+//
+// Runs fall on multiples of d counted from the zero time, as computed by
+// [time.Time.Truncate], so replicas started at different moments produce the
+// same instants and a [Claimer] can deduplicate them. The first run is at the
+// next multiple after startup, not one full interval later. The grid ignores
+// time zones: Every(24*time.Hour) runs at midnight UTC. Use a cron expression
+// to align runs with local wall-clock times.
 func Every(d time.Duration) Schedule {
 	if d <= 0 {
 		panic("tick: interval must be positive")
 	}
-	return scheduleFunc(func(after time.Time) time.Time { return after.Add(d) })
+	return scheduleFunc(func(after time.Time) time.Time { return after.Truncate(d).Add(d) })
 }
 
 // Daily schedules a job at the given local hour and minute every day.

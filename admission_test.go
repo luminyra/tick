@@ -30,13 +30,14 @@ func TestConcurrentCoalescesWhileWaitingForSlot(t *testing.T) {
 		if !first.Equal(base.Add(time.Second)) || !second.Equal(time.Now()) {
 			t.Fatalf("starts at %v and %v", first, second)
 		}
-		waitForTick(999 * time.Millisecond)
+		// Admission at 60.5s resumes on the interval grid, at 61s.
+		waitForTick(499 * time.Millisecond)
 		if len(starts) != 0 {
 			t.Fatal("replayed a missed firing instead of advancing from admission")
 		}
 		waitForTick(time.Millisecond)
-		if len(starts) != 1 || !(<-starts).Equal(second.Add(time.Second)) {
-			t.Fatal("did not resume one interval after admission")
+		if len(starts) != 1 || !(<-starts).Equal(base.Add(61*time.Second)) {
+			t.Fatal("did not resume at the next interval after admission")
 		}
 	})
 }

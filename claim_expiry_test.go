@@ -129,3 +129,59 @@ func TestQueuedOccurrenceClaimsWhenItFires(t *testing.T) {
 		}
 	})
 }
+
+// Replicas started at different moments must agree on every interval
+// occurrence, or each one wins its own claim and the job runs once per
+// replica.
+func TestEveryClaimAcrossStaggeredReplicas(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 10 * time.Second
+		store := &expiryStore{expires: make(map[string]time.Time), valid: func(string, time.Time) {}}
+		var mu sync.Mutex
+		outcomes := make(map[int64][]Outcome) // keyed by UnixNano
+		first := time.Now().Truncate(interval).Add(interval)
+		var replicas []*Scheduler
+		for _, delay := range []time.Duration{0, 1500 * time.Millisecond, 10800 * time.Millisecond} {
+			time.Sleep(delay)
+			s := &Scheduler{Claimer: claimFunc(store.claim), Observe: func(e Event) {
+				mu.Lock()
+				defer mu.Unlock()
+				outcomes[e.Scheduled.UnixNano()] = append(outcomes[e.Scheduled.UnixNano()], e.Outcome)
+			}}
+			s.Add(Job{Name: "relay", Schedule: Every(interval), Run: func(context.Context) error { return nil }})
+			startScheduler(t, s)
+			replicas = append(replicas, s)
+		}
+		time.Sleep(first.Add(5*interval + interval/2).Sub(time.Now()))
+		synctest.Wait()
+		for _, s := range replicas {
+			s.Close()
+		}
+
+		// The third replica starts after the first occurrence.
+		if len(outcomes) != 6 {
+			t.Fatalf("got %d distinct occurrences, want 6: %v", len(outcomes), outcomes)
+		}
+		for k := range 6 {
+			at := first.Add(time.Duration(k) * interval)
+			want := 3
+			if k == 0 {
+				want = 2
+			}
+			var ran, elsewhere int
+			for _, o := range outcomes[at.UnixNano()] {
+				switch o {
+				case Succeeded:
+					ran++
+				case ClaimedElsewhere:
+					elsewhere++
+				default:
+					t.Errorf("occurrence %v: unexpected outcome %v", at, o)
+				}
+			}
+			if ran != 1 || elsewhere != want-1 {
+				t.Errorf("occurrence %v ran %d times, %d claimed elsewhere, want 1 and %d", at, ran, elsewhere, want-1)
+			}
+		}
+	})
+}

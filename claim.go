@@ -7,6 +7,12 @@ import (
 
 // A Claimer arbitrates individual scheduled runs across scheduler replicas.
 // Implementations must be safe for concurrent use.
+//
+// Deduplication requires each job's Schedule to produce the same instants on
+// every replica, because the key includes the scheduled instant. [Every],
+// [Daily], [Weekly], [Once] and [Spec] do so when the replicas use the same
+// location. A custom Schedule must ensure it too, for example by deriving
+// instants from absolute time rather than from the scheduler's start.
 type Claimer interface {
 	// Claim atomically claims key until at least expires. It returns true to
 	// the winner and false if another replica already holds the claim. The
