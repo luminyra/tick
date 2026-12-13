@@ -10,7 +10,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `Holder`, an optional extension of `Claimer`. When `Scheduler.Claimer` implements it, a `Skip` job with a positive `Timeout` holds a lease on its name, lasting the `Timeout`, for each run, so no replica starts it while another replica is still running it; such occurrences report `Overlapped`. `Start` logs a warning for each `Skip` job without a `Timeout`, which gets no lease. Claimers that do not implement `Holder` behave as before.
 - `MemoryClaimer`, an in-memory `Claimer` and `Holder` for tests and schedulers in one process.
-
 - `Scheduler.ShutdownTimeout` bounds the graceful drain that `Run` performs when its context ends. Zero keeps waiting for every started run.
 
 ### Changed
@@ -39,9 +38,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `Holder`, an optional extension of `Claimer`. When `Scheduler.Claimer` implements it, a `Skip` job with a positive `Timeout` holds a lease on its name, lasting the `Timeout`, for each run, so no replica starts it while another replica is still running it; such occurrences report `Overlapped`. `Start` logs a warning for each `Skip` job without a `Timeout`, which gets no lease. Claimers that do not implement `Holder` behave as before.
-- `MemoryClaimer`, an in-memory `Claimer` and `Holder` for tests and schedulers in one process.
-
 - Fixed intervals, daily and weekly wall times, one-shot schedules and per-job time zones.
 - Five- and six-field cron with text encoding for configuration, calendar presets and explicit behavior across daylight saving changes.
 - A zero-value scheduler with three overlap policies, a shared concurrency limit, job timeouts, panic and Goexit reporting, and graceful or forced shutdown.
@@ -51,8 +47,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Requires Go 1.27 or later. The core depends on conc, errs and resil. `LogAttrs` matches `obs.AttrFunc` without importing obs.
 
 ### Fixed
-
-- A `Schedule` that returns an instant not strictly after its argument is logged and stops its job, as a panicking `Schedule` does. Before, the job fired in a busy loop.
 
 - A queued occurrence claims when it fires instead of when the previous run finishes, so a long previous run no longer makes it fail with an expired claim window.
 - Graceful shutdown no longer starts runs that were still waiting for a concurrency slot. They report `Canceled`.
