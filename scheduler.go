@@ -238,13 +238,18 @@ func (j *jobLoop) run(start time.Time) {
 	if !ok {
 		return
 	}
-	timer := time.NewTimer(time.Until(at))
+	timer := time.NewTimer(untilWithin(at))
 	defer timer.Stop()
 	for {
 		select {
 		case <-j.scheduler.stop:
 			return
 		case <-timer.C:
+			if d := time.Until(at); d > 0 {
+				// The wait was capped, or the wall clock was set back.
+				timer.Reset(min(d, maxWait))
+				continue
+			}
 			// Every replica must use the same claim expiry for this
 			// occurrence, even when it coalesces later missed firings.
 			next := j.next(at.In(loc))
@@ -259,9 +264,21 @@ func (j *jobLoop) run(start time.Time) {
 			if !ok {
 				return
 			}
-			timer.Reset(time.Until(at))
+			timer.Reset(untilWithin(at))
 		}
 	}
+}
+
+// maxWait caps a single timer wait. Schedules are in wall-clock time, but a
+// timer measures elapsed time, which stops while the machine sleeps and does
+// not follow a change of the wall clock. Waking up at least this often and
+// checking the wall clock again bounds how late such a change can make a
+// firing.
+const maxWait = time.Minute
+
+// untilWithin returns how long to wait for at, capped at maxWait.
+func untilWithin(at time.Time) time.Duration {
+	return min(time.Until(at), maxWait)
 }
 
 // fire reports whether this tick was merged with a worker waiting for a slot.

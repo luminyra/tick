@@ -193,3 +193,25 @@ func TestQueuedClaimOutcomes(t *testing.T) {
 		})
 	}
 }
+
+// TestLongWaitFiresOnTime covers the capped timer: a firing hours ahead is
+// reached through several shorter waits and runs once, on time.
+func TestLongWaitFiresOnTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now().Add(3*time.Hour + time.Second)
+		var starts []time.Time
+		s := Scheduler{}
+		s.Add(Job{Name: "later", Schedule: Once(at), Run: func(context.Context) error {
+			starts = append(starts, time.Now())
+			return nil
+		}})
+		startScheduler(t, &s)
+		waitForTick(4 * time.Hour)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if len(starts) != 1 || !starts[0].Equal(at) {
+			t.Fatalf("starts = %v, want one at %v", starts, at)
+		}
+	})
+}
