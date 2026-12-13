@@ -46,7 +46,7 @@ func (j *jobLoop) execute(o occurrence) {
 		return invoke(context.WithValue(ctx, runContextKey{}, info), job, &event)
 	}, func(err error, p *conc.Panic) {
 		if p != nil {
-			err = *p
+			err = panicError{*p}
 		}
 		if err != nil && event.Outcome == Succeeded {
 			event.Outcome = Failed
@@ -122,11 +122,26 @@ func invoke(ctx context.Context, job Job, event *Event) error {
 	return err
 }
 
+// panicError reports a panic in a job or a Claimer. Its message is a single
+// line, as the stack of a conc.Panic would otherwise fill the message of
+// every log record; observe adds the stack as an attribute instead. The
+// conc.Panic stays in the chain for errors.As.
+type panicError struct{ p conc.Panic }
+
+func (e panicError) Error() string { return fmt.Sprintf("panic: %v", e.p.Value) }
+
+func (e panicError) Unwrap() error { return e.p }
+
 func (s *Scheduler) observe(event Event) {
 	if event.Err != nil {
 		job, scheduled := slog.String("job", event.Job), slog.Time("scheduled", event.Scheduled)
-		event.Err = errs.Wrap(event.Err, "tick: "+event.Job,
-			job, scheduled, slog.GroupAttrs("tick", job, scheduled))
+		attrs := []slog.Attr{job, scheduled, slog.GroupAttrs("tick", job, scheduled)}
+		if pe, ok := event.Err.(panicError); ok {
+			// The stack of the goroutine that panicked; the error's own
+			// stacktrace only shows where tick recorded it.
+			attrs = append(attrs, slog.String("stack", pe.p.Stack))
+		}
+		event.Err = errs.Wrap(event.Err, "tick: "+event.Job, attrs...)
 	}
 	if s.Observe != nil {
 		// A panicking observer must not take down the process. Job panics

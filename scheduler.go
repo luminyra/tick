@@ -352,7 +352,7 @@ func (j *jobLoop) claimQueued(o occurrence) {
 		return err
 	}, func(err error, p *conc.Panic) {
 		if p != nil {
-			err = *p
+			err = panicError{*p}
 		}
 		if outcome == Succeeded && err == nil {
 			o.claimed = true

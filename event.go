@@ -18,6 +18,11 @@ const (
 // Job and Scheduled always identify this occurrence. Err includes both fields
 // in a tick log group. The same flat keys are available for convenience and
 // follow the errs package's usual precedence for attributes in the cause.
+//
+// When the job or the Claimer panicked, Err matches a [github.com/luminyra/conc.Panic] holding
+// the original value and stack. Its message is a single line naming the
+// panic value, and the stack of the goroutine that panicked is its stack
+// attribute, so a log record keeps it apart from the message.
 type Event struct {
 	Job       string
 	Scheduled time.Time

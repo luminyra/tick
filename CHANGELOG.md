@@ -10,6 +10,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Behavior change:** `Every(d)` aligns runs to multiples of `d` counted from Go's zero time instead of starting one interval after the scheduler starts. The first run now falls on the next grid point, so it can come sooner than `d` after startup, and `Every(24 * time.Hour)` runs at midnight UTC. After a late wake-up or a wait for a concurrency slot, the job resumes at the next grid point. Use a cron expression for local wall-clock alignment.
 - **Behavior change:** a firing merged into a run that is waiting for a concurrency slot now reports `Overlapped`, as the `Overlap` and `Outcome` documentation already stated. Before, it produced no event.
+- **Behavior change:** when a job or a `Claimer` panics, `Event.Err` has a single-line message (`tick: <job>: panic: <value>`) and carries the panicking goroutine's stack as its `stack` log attribute. Before, the message embedded the whole stack. The error still matches the `conc.Panic`.
 - A timer waits at most a minute before checking the wall clock again, so a wall-clock change or a suspended machine delays a firing by at most that much instead of by the size of the change.
 
 ### Fixed

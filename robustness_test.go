@@ -3,6 +3,7 @@ package tick
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -193,6 +194,43 @@ func TestQueuedClaimOutcomes(t *testing.T) {
 		})
 	}
 }
+
+// TestJobPanicLogsStackAsAttribute checks that a job's panic is logged with
+// a single-line message and the stack of the goroutine that panicked as its
+// own attribute.
+func TestJobPanicLogsStackAsAttribute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		s := Scheduler{Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+		s.Add(Job{Name: "broken", Schedule: Once(time.Now().Add(time.Second)), Run: func(context.Context) error {
+			panicInJob()
+			return nil
+		}})
+		startScheduler(t, &s)
+		waitForTick(time.Second)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var record struct {
+			Msg   string
+			Error struct {
+				Message string
+				Stack   string
+			}
+		}
+		if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
+			t.Fatalf("%v in log:\n%s", err, logs.String())
+		}
+		if record.Error.Message != "tick: broken: panic: job bug" {
+			t.Errorf("message = %q, want a single line", record.Error.Message)
+		}
+		if !strings.Contains(record.Error.Stack, "panicInJob") {
+			t.Errorf("stack attribute does not hold the job's stack:\n%s", record.Error.Stack)
+		}
+	})
+}
+
+func panicInJob() { panic("job bug") }
 
 // TestLongWaitFiresOnTime covers the capped timer: a firing hours ahead is
 // reached through several shorter waits and runs once, on time.
