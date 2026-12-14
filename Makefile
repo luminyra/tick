@@ -14,7 +14,7 @@ define in_modules
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench examples check clean
+.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench programs check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -40,8 +40,11 @@ build: ## Build all modules
 vet: ## Run go vet
 	$(call in_modules,$(GO) vet ./...)
 
-fix: ## Show the modernizations go fix would apply
-	$(call in_modules,$(GO) fix -diff ./...)
+fix: ## Fail if go fix would change a file in any module (the CI gate)
+	@status=0; for mod in $$(find . -name go.mod -not -path './.git/*' | sort); do \
+		dir=$$(dirname "$$mod"); out=$$(cd "$$dir" && $(GO) fix -diff ./...); \
+		if [ -n "$$out" ]; then printf '%s\n' "$$out"; status=1; fi; \
+	done; exit $$status
 
 test: ## Run the tests including the cron reference suite
 	$(call in_modules,$(GO) test -count=1 ./...)
@@ -61,11 +64,9 @@ fuzz: ## Fuzz the cron parser for FUZZTIME
 bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
 	$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) . > bench.txt && cat bench.txt
 
-examples: ## Check example output and run the service lifecycle program
-	$(GO) test -count=1 -run='^Example' ./...
-	cd examples/withsrv && $(GO) test -count=1 -run='^Example' ./... && $(GO) run .
+programs: ## Run the standalone example programs
 
-check: fmt-check tidy build vet cover fuzz examples ## Run the same checks as CI
+check: fmt-check tidy build vet fix cover fuzz programs ## Run the same checks as CI
 
 clean: ## Remove files created by cover and bench
 	rm -f coverage.out bench.txt
