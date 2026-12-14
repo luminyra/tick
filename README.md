@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/tick/logo.webp" alt="A brass wind-up interval timer with a coral hand and teal enamel base." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/tick/logo-v4.webp" alt="A stopwatch." width="96" height="96">
 
 # tick
 
@@ -15,7 +15,7 @@ tick runs scheduled jobs inside a Go service. Run a function at a fixed interval
 - **Run history.** Observe each outcome, log with its job and scheduled time, and coordinate replicas with a shared `Claimer`.
 
 <p align="center">
-  <img src="https://images.luminyra.dev/luminyra/github/tick/cover.webp" alt="A wind-up timer with a coral pointer, exposed brass ratchet and winding key." width="640">
+  <img src="https://images.luminyra.dev/luminyra/github/tick/cover-v4.webp" alt="A stopwatch with a red hand and a looping cord." width="640">
 </p>
 
 ## Contents
@@ -117,7 +117,7 @@ Set `Scheduler.MaxConcurrent` to share execution slots across jobs. Each job can
 `Job.Timeout` starts when the job begins running. Jobs should return when their context ends so shutdown and timeouts can finish. A job hitting its own timeout reports `TimedOut`, and the error matches `resil.ErrTimeout`. A forced stop reports `Canceled`.
 
 <p align="center">
-  <a href="https://images.luminyra.dev/luminyra/github/tick/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/tick/demo.webp" alt="The order report export starts at 20 ms. At 40 ms the next occurrence reports Overlapped, then the original run reports Succeeded." width="760"></a>
+  <a href="https://images.luminyra.dev/luminyra/github/tick/demo-v4.webp"><img src="https://images.luminyra.dev/luminyra/github/tick/demo-v4.webp" alt="An export starts at 20 ms. At 40 ms the next run reports Overlapped. The first run then succeeds." width="760"></a>
 </p>
 
 ### Coordinate replicas
