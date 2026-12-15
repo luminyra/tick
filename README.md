@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/tick/logo-v4.webp" alt="A stopwatch." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/tick/logo-v5.webp" alt="A mechanical timer with coral arrows on its dial." width="96" height="96">
 
 # tick
 
