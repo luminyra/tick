@@ -289,3 +289,28 @@ func TestMemoryClaimer(t *testing.T) {
 		}
 	})
 }
+
+func TestLeaseBoundsRunDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, delay := range []time.Duration{time.Second, 11 * time.Second} {
+			var expires time.Time
+			var event Event
+			ran := false
+			j := jobLoop{ctx: t.Context(), scheduler: &Scheduler{Observe: func(e Event) { event = e }}, holder: holdFunc{hold: func(ctx context.Context, _ string, end time.Time) (func(context.Context) error, bool, error) {
+				expires = end
+				time.Sleep(delay)
+				return nil, true, nil
+			}}, job: Job{Name: "lease", Timeout: 10 * time.Second, Run: func(ctx context.Context) error {
+				ran = true
+				if d, ok := ctx.Deadline(); !ok || d.After(expires) {
+					t.Error("run outlives lease")
+				}
+				return nil
+			}}}
+			j.execute(occurrence{scheduled: time.Now()})
+			if delay > j.job.Timeout && (ran || event.Outcome != TimedOut) {
+				t.Fatal("started after lease expiry", event)
+			}
+		}
+	})
+}

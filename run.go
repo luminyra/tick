@@ -45,11 +45,25 @@ func (j *jobLoop) execute(o occurrence) {
 		}
 		if j.holder != nil {
 			var release func(context.Context) error
-			event.Outcome, release, err = j.hold(ctx)
+			expires := time.Now().Add(job.Timeout)
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadlineCause(ctx, expires, resil.ErrTimeout)
+			defer cancel()
+			event.Outcome, release, err = j.hold(ctx, expires)
+			if event.Outcome == Succeeded {
+				defer j.release(release)
+			}
+			if context.Cause(ctx) == resil.ErrTimeout || !time.Now().Before(expires) {
+				event.Outcome = TimedOut
+				return errors.Join(resil.ErrTimeout, context.DeadlineExceeded, err)
+			}
 			if event.Outcome != Succeeded {
 				return err
 			}
-			defer j.release(release)
+			if cause := context.Cause(ctx); cause != nil {
+				event.Outcome = Canceled
+				return cause
+			}
 		}
 		return invoke(context.WithValue(ctx, runContextKey{}, info), job, &event)
 	}, func(err error, p *conc.Panic) {
@@ -96,8 +110,8 @@ func (s *Scheduler) claim(ctx context.Context, info runInfo, next time.Time) (Ou
 // hold takes the job's cross-replica lease for one run, which cannot outlast
 // the job's Timeout. Another replica's lease in force makes the occurrence
 // Overlapped.
-func (j *jobLoop) hold(ctx context.Context) (Outcome, func(context.Context) error, error) {
-	release, ok, err := j.holder.Hold(ctx, j.job.Name, time.Now().Add(j.job.Timeout))
+func (j *jobLoop) hold(ctx context.Context, expires time.Time) (Outcome, func(context.Context) error, error) {
+	release, ok, err := j.holder.Hold(ctx, j.job.Name, expires)
 	switch {
 	case err != nil:
 		outcome := Failed

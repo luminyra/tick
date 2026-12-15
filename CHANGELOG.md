@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Include lease acquisition in the run deadline and never start work with an expired lease.
+
 ## [0.2.0] - 2026-12-14
 
 Released as `v0.2.0`.
