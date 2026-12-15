@@ -6,6 +6,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Durable schedules, opt-in through the new `Scheduler.Store` field. Without a store nothing changes.
+- `Store`, the storage interface for schedule entries created at run time and for the run bookkeeping of durable jobs. Its `Advance` and `RecordFired` operations are compare-and-sets, so replicas sharing a store fire each occurrence once; the losers report `ClaimedElsewhere`.
+- `MemoryStore`, an in-memory `Store` for tests and single processes.
+- The `github.com/luminyra/tick/postgres` module, a `Store` on PostgreSQL through cask, with `Schema` for its two tables. Operations join the cask transaction in their context. It also runs on cask's SQLite dialect.
+- `Job.Durable` and `Job.CatchUp`: a durable job records each occurrence in the store before running it and, after a restart or a late wake-up, handles the occurrences it missed with its `CatchUp` policy: `SkipMissed`, `FireOnce`, or `FireEach` with a `Limit` and an optional `Within` window. An occurrence counts as missed when it is handled more than a minute late.
+- `Scheduler.Handle`, `Handler` and `Firing` run stored entries, and `Scheduler.Save`, `Pause` and `Remove` manage them at run time. An `Entry` has an ID, a namespace, a handler name, a spec, an IANA location, a payload, a paused flag, a catch-up policy and run marks (`LastFired`, `NextRun`). New entries first fire after they are saved; changing the spec or location, or resuming, reschedules from now. Other replicas pick changes up within `Scheduler.PollInterval` (10 seconds by default), and a paused, removed or rescheduled entry never fires on any replica after the change.
+- `ParseSchedule` reads the text form of stored schedules: cron expressions and presets, `@every <duration>`, `@once <RFC 3339 instant>`, and unions separated by semicolons.
+- `Scheduled(ctx)` returns the scheduled instant of the current run.
+- `Event.Entry` and an `entry` log attribute identify runs of stored entries. Leases of entries are held under `<handler>/<id>`.
+- `ErrNotFound` (`TICK_NOT_FOUND`) and `ErrInvalid` (`TICK_INVALID`).
+- `make integration` runs the PostgreSQL store against a disposable PostgreSQL 18.7 container.
+
+### Changed
+
+- `Job` has two new fields, so unkeyed `Job` literals no longer compile; use field names.
+- The README no longer sends work that must survive a restart to a persistent job queue; it describes durable schedules and their at-most-once guarantee instead.
+
 ## [0.2.1] - 2026-12-15
 
 Released as `v0.2.1`.
