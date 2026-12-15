@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/luminyra/srv v0.4.0
-	github.com/luminyra/tick v0.2.0
+	github.com/luminyra/tick v0.3.0
 )
 
 require (

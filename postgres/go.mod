@@ -6,7 +6,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/luminyra/cask v0.4.1
 	github.com/luminyra/errs v0.2.0
-	github.com/luminyra/tick v0.2.1
+	github.com/luminyra/tick v0.3.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -32,5 +32,3 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
-
-replace github.com/luminyra/tick => ../
