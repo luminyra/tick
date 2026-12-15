@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+Released as `v0.3.0`, with the new `postgres/v0.1.0`.
+
 ### Added
 
 - Durable schedules, opt-in through the new `Scheduler.Store` field. Without a store nothing changes.
