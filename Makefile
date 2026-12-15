@@ -4,7 +4,7 @@ BENCH     ?= .
 COUNT     ?= 6
 COVER_MIN ?= 95
 FUZZTIME  ?= 3s
-MODULES   := . examples/withsrv
+MODULES   := . postgres examples/withsrv
 
 # Exercise the dependencies consumers will resolve, including in a go.work checkout.
 export GOWORK := off
@@ -14,7 +14,7 @@ define in_modules
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench programs check clean
+.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench programs check integration clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -48,11 +48,12 @@ test: ## Run the tests including the cron reference suite
 race: ## Run shuffled tests with the race detector
 	$(call in_modules,$(GO) test -race -count=1 -shuffle=on ./...)
 
-cover: ## Run shuffled race tests and check library coverage against COVER_MIN
-	$(GO) test -race -count=1 -shuffle=on -coverpkg=. -coverprofile=coverage.out ./...
-	@total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $$NF); print $$NF }'); \
-	echo "coverage: $$total% of the library package (minimum $(COVER_MIN)%)"; \
-	awk -v total="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit !(total >= min) }'
+cover: ## Run shuffled race tests and check library and store coverage against COVER_MIN
+	@set -e; for module in . postgres; do (cd "$$module" && \
+		$(GO) test -race -count=1 -shuffle=on -coverpkg=. -coverprofile=coverage.out ./... && \
+		total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $$NF); print $$NF }') && \
+		echo "coverage: $$total% of $$module (minimum $(COVER_MIN)%)" && \
+		awk -v total="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit !(total >= min) }'); done
 
 fuzz: ## Fuzz the cron parser for FUZZTIME
 	$(GO) test -run='^$$' -fuzz='^FuzzParse$$' -fuzztime=$(FUZZTIME) .
@@ -64,5 +65,8 @@ programs: ## Run the standalone example programs
 
 check: fmt-check tidy build vet fix cover fuzz programs ## Run the same checks as CI
 
+integration: ## Test the PostgreSQL store against a disposable PostgreSQL 18.7 container
+	GO="$(GO)" ./scripts/integration.sh
+
 clean: ## Remove files created by cover and bench
-	rm -f coverage.out bench.txt
+	rm -f coverage.out postgres/coverage.out bench.txt
