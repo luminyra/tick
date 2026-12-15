@@ -46,6 +46,9 @@ type Claimer interface {
 // the lease lapses at expires and another replica takes over from the next
 // occurrence. This relies on the replicas' clocks agreeing to well within
 // the Timeout, and on the job returning once its context ends.
+//
+// The job argument is the job name, or for a stored [Entry] its Handler
+// name, a slash and its ID, so each entry holds its own lease.
 type Holder interface {
 	// Hold acquires the lease on job until expires and returns ok if no
 	// other holder's lease on job is still in force; otherwise it returns

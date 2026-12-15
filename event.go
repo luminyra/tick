@@ -24,7 +24,8 @@ const (
 // panic value, and the stack of the goroutine that panicked is its stack
 // attribute, so a log record keeps it apart from the message.
 type Event struct {
-	Job       string
+	Job       string // The job name, or for a stored entry its Handler name.
+	Entry     string // The ID of a stored entry; empty for a static job.
 	Scheduled time.Time
 	Started   time.Time     // When Run started; zero if Run was never called.
 	Duration  time.Duration // Time spent in Run.

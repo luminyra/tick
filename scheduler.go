@@ -19,6 +19,14 @@ type Job struct {
 	Run      func(context.Context) error
 	Overlap  Overlap
 	Timeout  time.Duration // Zero allows the task to run until completion or shutdown.
+	// Durable records each occurrence in Scheduler.Store before running
+	// it. The Store then arbitrates replicas in place of the Claimer, and a
+	// scheduler that starts after a restart, or wakes up late, handles the
+	// occurrences it missed according to CatchUp. The schedule must produce
+	// the same instants across restarts, as [Every] and the calendar
+	// schedules do.
+	Durable bool
+	CatchUp CatchUp // Policy for missed occurrences of a Durable job.
 }
 
 // Overlap controls what happens when a job's previous run is still active.
@@ -57,9 +65,22 @@ type Scheduler struct {
 	// without waiting for them, as Shutdown does. Zero, or a negative value,
 	// waits for every started run.
 	ShutdownTimeout time.Duration
+	// Store keeps the entries saved at run time and the bookkeeping of
+	// Durable jobs. Handlers and Durable jobs require it.
+	Store Store
+	// PollInterval is how often a scheduler with handlers looks for entries
+	// that other replicas saved or that come due. Zero means 10 seconds.
+	PollInterval time.Duration
 
 	mu       sync.Mutex
 	jobs     map[string]Job
+	handlers map[string]Handler
+	wake     chan struct{}       // Wakes the poller after a local Save or Remove.
+	entries  map[string]*jobLoop // Loops of stored entries with recent runs.
+	runCtx   context.Context     // Set by Start for loops created later.
+	admit    context.Context
+	slots    *conc.Semaphore
+	holder   Holder
 	stop     chan struct{} // Set on successful Start and closed on the first stop request.
 	done     chan struct{} // Closed once stopped and all admitted work has finished.
 	cancel   context.CancelFunc
@@ -91,6 +112,8 @@ func (s *Scheduler) Add(jobs ...Job) {
 			panic("tick: invalid overlap policy for " + job.Name)
 		case job.Timeout < 0:
 			panic("tick: negative timeout for " + job.Name)
+		case job.CatchUp.validate() != nil:
+			panic("tick: invalid catch-up policy for " + job.Name)
 		}
 		if _, exists := added[job.Name]; exists {
 			panic("tick: duplicate job " + job.Name)
@@ -109,7 +132,8 @@ func (s *Scheduler) Add(jobs ...Job) {
 
 // Start starts a timer loop for each job. The startup context supplies values
 // to runs. Its cancellation after Start has returned does not stop them.
-// Start returns an error for a negative MaxConcurrent. When the Claimer
+// Start returns an error for a negative MaxConcurrent or PollInterval, and
+// for handlers or Durable jobs without a Store. When the Claimer
 // implements [Holder], it logs a warning for each Skip job without a
 // Timeout, as such a job can overlap across replicas.
 func (s *Scheduler) Start(ctx context.Context) error {
@@ -124,6 +148,19 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	if s.MaxConcurrent < 0 {
 		return errs.New("tick: negative MaxConcurrent")
 	}
+	if s.PollInterval < 0 {
+		return errs.New("tick: negative PollInterval")
+	}
+	if s.Store == nil {
+		if len(s.handlers) > 0 {
+			return errs.New("tick: handlers require a Store")
+		}
+		for _, job := range s.jobs {
+			if job.Durable {
+				return errs.New("tick: durable job " + job.Name + " requires a Store")
+			}
+		}
+	}
 	var slots *conc.Semaphore
 	if s.MaxConcurrent > 0 {
 		slots = conc.NewSemaphore(int64(s.MaxConcurrent))
@@ -137,20 +174,33 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	s.endAdmit = endAdmit
 	s.stop = make(chan struct{})
 	start := time.Now().In(loc)
-	holder, _ := s.Claimer.(Holder)
+	s.runCtx, s.admit, s.slots = ctx, admit, slots
+	s.holder, _ = s.Claimer.(Holder)
 	for _, job := range s.jobs {
-		loop := &jobLoop{scheduler: s, job: job, ctx: ctx, admit: admit, slots: slots}
-		if holder != nil && job.Overlap == Skip {
-			if job.Timeout > 0 {
-				loop.holder = holder
-			} else {
-				s.logger().Warn("tick: Skip without Timeout applies only within this replica; set Job.Timeout to hold a lease across replicas",
-					"job", job.Name)
-			}
+		loop := s.newLoop(job, "")
+		loop.durable = job.Durable
+		if loop.holder == nil && s.holder != nil && job.Overlap == Skip {
+			s.logger().Warn("tick: Skip without Timeout applies only within this replica; set Job.Timeout to hold a lease across replicas",
+				"job", job.Name)
 		}
 		s.work.Go(func() { loop.run(start) })
 	}
+	if len(s.handlers) > 0 {
+		s.wake = make(chan struct{}, 1)
+		s.entries = make(map[string]*jobLoop)
+		s.work.Go(s.poll)
+	}
 	return nil
+}
+
+// newLoop creates the loop of a static job, or of a stored entry when entry
+// is its ID. Call it with the lock held after Start.
+func (s *Scheduler) newLoop(job Job, entry string) *jobLoop {
+	loop := &jobLoop{scheduler: s, job: job, entry: entry, ctx: s.runCtx, admit: s.admit, slots: s.slots}
+	if s.holder != nil && job.Overlap == Skip && job.Timeout > 0 {
+		loop.holder = s.holder
+	}
+	return loop
 }
 
 // Wait blocks until Shutdown or Close has stopped the scheduler and all work
@@ -247,7 +297,12 @@ func (s *Scheduler) requestStop(force bool) <-chan struct{} {
 type occurrence struct {
 	scheduled time.Time
 	next      time.Time // Next planned firing, used for claim expiry.
-	claimed   bool      // A queued occurrence claims when it fires.
+	claimed   bool      // A queued occurrence claims when it fires. A durable one is claimed in the Store.
+	// exact marks an occurrence claimed in the Store and dispatched
+	// explicitly. It is not merged with a wait for a concurrency slot that
+	// ended after its scheduled time, and never blocks its dispatcher.
+	exact bool
+	run   func(context.Context) error // Replaces Job.Run, for a stored entry.
 }
 
 // One timer loop owns each schedule. Admission and the single queue slot
@@ -255,6 +310,8 @@ type occurrence struct {
 type jobLoop struct {
 	scheduler *Scheduler
 	job       Job
+	entry     string // ID of a stored entry; empty for a static job.
+	durable   bool   // A static job whose occurrences are recorded in the Store.
 	ctx       context.Context
 	admit     context.Context // Like ctx, but also ends when shutdown begins.
 	slots     *conc.Semaphore
@@ -269,6 +326,9 @@ type jobLoop struct {
 
 func (j *jobLoop) run(start time.Time) {
 	loc := start.Location()
+	if j.durable {
+		j.resume(start)
+	}
 	at, ok := j.next(start).Get()
 	if !ok {
 		return
@@ -283,6 +343,14 @@ func (j *jobLoop) run(start time.Time) {
 			if d := time.Until(at); d > 0 {
 				// The wait was capped, or the wall clock was set back.
 				timer.Reset(min(d, maxWait))
+				continue
+			}
+			if j.durable {
+				last := j.dispatchDue(at, time.Now().In(loc))
+				if at, ok = j.next(last).Get(); !ok {
+					return
+				}
+				timer.Reset(untilWithin(at))
 				continue
 			}
 			// Every replica must use the same claim expiry for this
@@ -326,22 +394,25 @@ func (j *jobLoop) fire(o occurrence) bool {
 	case j.waiting != nil:
 		ready := j.waiting
 		s.mu.Unlock()
-		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
+		s.observe(j.event(o.scheduled, Overlapped, nil))
+		if o.exact {
+			return true
+		}
 		select {
 		case <-ready:
 		case <-s.stop:
 		}
 		return true
-	case !o.scheduled.After(j.resumed):
+	case !o.exact && !o.scheduled.After(j.resumed):
 		// The waiter got its slot before the timer loop was scheduled.
 		s.mu.Unlock()
-		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
+		s.observe(j.event(o.scheduled, Overlapped, nil))
 		return true
 	case !j.active || j.job.Overlap == Concurrent:
 		j.launch(o)
 		s.mu.Unlock()
 	case j.job.Overlap == Queue && j.queued.IsNone():
-		if s.Claimer == nil {
+		if s.Claimer == nil || o.claimed {
 			j.queued = fp.Some(o)
 			s.mu.Unlock()
 			break
@@ -350,9 +421,51 @@ func (j *jobLoop) fire(o occurrence) bool {
 		j.claimQueued(o)
 	default:
 		s.mu.Unlock()
-		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: Overlapped})
+		s.observe(j.event(o.scheduled, Overlapped, nil))
 	}
 	return false
+}
+
+// fireAll dispatches occurrences claimed in the Store. Several caught-up
+// occurrences run one after another in a single worker, which counts as
+// one active run for the overlap policy.
+func (j *jobLoop) fireAll(occurrences []occurrence) {
+	if len(occurrences) == 1 {
+		j.fire(occurrences[0])
+		return
+	}
+	s := j.scheduler
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return
+	}
+	if j.active && j.job.Overlap != Concurrent {
+		s.mu.Unlock()
+		for _, o := range occurrences {
+			s.observe(j.event(o.scheduled, Overlapped, nil))
+		}
+		return
+	}
+	j.active = true
+	s.work.Go(func() {
+		defer j.finish()
+		for _, o := range occurrences {
+			s.mu.Lock()
+			stopping := s.stopping
+			s.mu.Unlock()
+			if stopping {
+				s.observe(j.event(o.scheduled, Canceled, context.Canceled))
+				continue
+			}
+			j.execute(o)
+		}
+	})
+	s.mu.Unlock()
+}
+
+func (j *jobLoop) event(scheduled time.Time, outcome Outcome, err error) Event {
+	return Event{Job: j.job.Name, Entry: j.entry, Scheduled: scheduled, Outcome: outcome, Err: err}
 }
 
 // next calls the job's schedule. A panic, or an instant that is not strictly
@@ -360,8 +473,12 @@ func (j *jobLoop) fire(o occurrence) bool {
 // stops its own job instead of the process, and cannot make it fire in a
 // busy loop.
 func (j *jobLoop) next(after time.Time) fp.Option[time.Time] {
+	return j.nextOf(j.job.Schedule, after)
+}
+
+func (j *jobLoop) nextOf(rule Schedule, after time.Time) fp.Option[time.Time] {
 	var at time.Time
-	if err := errs.Recover(func() { at = j.job.Schedule.Next(after) }); err != nil {
+	if err := errs.Recover(func() { at = rule.Next(after) }); err != nil {
 		j.scheduler.logger().Error("tick: schedule panicked, job stopped", "job", j.job.Name, "error", err)
 		return fp.None[time.Time]()
 	}
@@ -409,7 +526,7 @@ func (j *jobLoop) claimQueued(o occurrence) {
 			}
 			outcome, err = Canceled, context.Canceled
 		}
-		s.observe(Event{Job: j.job.Name, Scheduled: o.scheduled, Outcome: outcome, Err: err})
+		s.observe(j.event(o.scheduled, outcome, err))
 	})
 }
 
@@ -426,10 +543,10 @@ func (j *jobLoop) launch(o occurrence) {
 // acquireSlot reserves capacity after a successful claim. Several claims can
 // be in flight when the pool fills. Keep one waiter per job and merge any
 // already admitted occurrences that would replay work from the same wait.
-func (j *jobLoop) acquireSlot(scheduled time.Time) (Outcome, error) {
+func (j *jobLoop) acquireSlot(o occurrence) (Outcome, error) {
 	s := j.scheduler
 	s.mu.Lock()
-	if j.waiting != nil || !scheduled.After(j.resumed) {
+	if j.waiting != nil || !o.exact && !o.scheduled.After(j.resumed) {
 		s.mu.Unlock()
 		return Overlapped, nil
 	}
@@ -469,5 +586,5 @@ func (j *jobLoop) finish() {
 		return
 	}
 	s.mu.Unlock()
-	s.observe(Event{Job: j.job.Name, Scheduled: queued.scheduled, Outcome: Canceled, Err: context.Canceled})
+	s.observe(j.event(queued.scheduled, Canceled, context.Canceled))
 }

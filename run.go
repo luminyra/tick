@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/luminyra/conc"
@@ -15,7 +16,7 @@ import (
 
 func (j *jobLoop) execute(o occurrence) {
 	ctx, job, s := j.ctx, j.job, j.scheduler
-	event := Event{Job: job.Name, Scheduled: o.scheduled}
+	event := j.event(o.scheduled, Succeeded, nil)
 	info := j.info(o)
 	// Publish from finish itself: runtime.Goexit unwinds the worker after the
 	// callback and never returns to the statement following conc.Run.
@@ -32,7 +33,7 @@ func (j *jobLoop) execute(o occurrence) {
 			}
 		}
 		if j.slots != nil {
-			event.Outcome, err = j.acquireSlot(o.scheduled)
+			event.Outcome, err = j.acquireSlot(o)
 			if event.Outcome != Succeeded {
 				return err
 			}
@@ -65,7 +66,11 @@ func (j *jobLoop) execute(o occurrence) {
 				return cause
 			}
 		}
-		return invoke(context.WithValue(ctx, runContextKey{}, info), job, &event)
+		run := job.Run
+		if o.run != nil {
+			run = o.run
+		}
+		return invoke(context.WithValue(ctx, runContextKey{}, info), run, job.Timeout, &event)
 	}, func(err error, p *conc.Panic) {
 		if p != nil {
 			err = panicError{*p}
@@ -81,9 +86,19 @@ func (j *jobLoop) execute(o occurrence) {
 func (j *jobLoop) info(o occurrence) runInfo {
 	return runInfo{
 		job:       j.job.Name,
+		entry:     j.entry,
 		scheduled: o.scheduled,
-		key:       j.job.Name + "@" + o.scheduled.UTC().Format(time.RFC3339Nano),
+		key:       j.key() + "@" + o.scheduled.UTC().Format(time.RFC3339Nano),
 	}
+}
+
+// key names the job in claims and leases: the job name, or for a stored
+// entry its handler name, a slash and its ID.
+func (j *jobLoop) key() string {
+	if j.entry == "" {
+		return j.job.Name
+	}
+	return j.job.Name + "/" + j.entry
 }
 
 func (s *Scheduler) claim(ctx context.Context, info runInfo, next time.Time) (Outcome, error) {
@@ -111,7 +126,7 @@ func (s *Scheduler) claim(ctx context.Context, info runInfo, next time.Time) (Ou
 // the job's Timeout. Another replica's lease in force makes the occurrence
 // Overlapped.
 func (j *jobLoop) hold(ctx context.Context, expires time.Time) (Outcome, func(context.Context) error, error) {
-	release, ok, err := j.holder.Hold(ctx, j.job.Name, expires)
+	release, ok, err := j.holder.Hold(ctx, j.key(), expires)
 	switch {
 	case err != nil:
 		outcome := Failed
@@ -143,16 +158,16 @@ func (j *jobLoop) release(release func(context.Context) error) {
 	}
 }
 
-func invoke(ctx context.Context, job Job, event *Event) error {
+func invoke(ctx context.Context, run func(context.Context) error, timeout time.Duration, event *Event) error {
 	event.Started = time.Now()
 	defer func() { event.Duration = time.Since(event.Started) }()
 
 	var err error
-	if job.Timeout > 0 {
+	if timeout > 0 {
 		var timed context.Context
-		err = resil.Timeout(job.Timeout).Do(ctx, func(runCtx context.Context) error {
+		err = resil.Timeout(timeout).Do(ctx, func(runCtx context.Context) error {
 			timed = runCtx
-			return job.Run(runCtx)
+			return run(runCtx)
 		})
 		// The timeout can fire between Run returning and Timeout.Do examining
 		// its result. Read the child's settled cause after Do returns. Only
@@ -169,7 +184,7 @@ func invoke(ctx context.Context, job Job, event *Event) error {
 			return err
 		}
 	} else {
-		err = job.Run(ctx)
+		err = run(ctx)
 	}
 	if ctx.Err() != nil {
 		event.Outcome = Canceled
@@ -193,7 +208,11 @@ func (e panicError) Unwrap() error { return e.p }
 func (s *Scheduler) observe(event Event) {
 	if event.Err != nil {
 		job, scheduled := slog.String("job", event.Job), slog.Time("scheduled", event.Scheduled)
-		attrs := []slog.Attr{job, scheduled, slog.GroupAttrs("tick", job, scheduled)}
+		identity := []slog.Attr{job, scheduled}
+		if event.Entry != "" {
+			identity = append(identity, slog.String("entry", event.Entry))
+		}
+		attrs := append(slices.Clone(identity), slog.GroupAttrs("tick", identity...))
 		if pe, ok := event.Err.(panicError); ok {
 			// The stack of the goroutine that panicked; the error's own
 			// stacktrace only shows where tick recorded it.

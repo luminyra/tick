@@ -314,7 +314,7 @@ func TestRunShutdownTimeout(t *testing.T) {
 }
 
 func TestSchedulerValidation(t *testing.T) {
-	valid := Job{"valid", Every(time.Second), func(context.Context) error { return nil }, Skip, 0}
+	valid := Job{Name: "valid", Schedule: Every(time.Second), Run: func(context.Context) error { return nil }}
 	panics := func(fn func()) {
 		t.Helper()
 		defer func() {
@@ -331,8 +331,9 @@ func TestSchedulerValidation(t *testing.T) {
 		{Name: "bad", Run: valid.Run, Schedule: &Spec{}}, // a configuration field never set
 		{Name: "bad", Run: valid.Run, Schedule: schedulerRule(nil)},
 		{Name: "bad", Schedule: valid.Schedule},
-		{"bad", valid.Schedule, valid.Run, Concurrent + 1, 0},
-		{"bad", valid.Schedule, valid.Run, Skip, -1},
+		{Name: "bad", Schedule: valid.Schedule, Run: valid.Run, Overlap: Concurrent + 1},
+		{Name: "bad", Schedule: valid.Schedule, Run: valid.Run, Timeout: -1},
+		{Name: "bad", Schedule: valid.Schedule, Run: valid.Run, Durable: true, CatchUp: CatchUp{Limit: -1}},
 		valid,
 	} {
 		var s Scheduler

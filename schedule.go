@@ -3,7 +3,10 @@ package tick
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
+
+	"github.com/luminyra/errs"
 )
 
 // Schedule returns the next instant strictly after its argument. A zero time
@@ -103,4 +106,67 @@ func In(loc *time.Location, schedule Schedule) Schedule {
 	return scheduleFunc(func(after time.Time) time.Time {
 		return schedule.Next(after.In(loc))
 	})
+}
+
+// ParseSchedule parses the text form of a schedule that a [Store] keeps in
+// Entry.Spec:
+//
+//   - a cron expression or preset accepted by [Parse], such as "30 16 * * MON-FRI";
+//   - "@every " and a positive duration accepted by [time.ParseDuration],
+//     such as "@every 15m", for [Every];
+//   - "@once " and an RFC 3339 instant, such as
+//     "@once 2026-12-24T09:00:00+08:00", for [Once];
+//   - several of these separated by semicolons, such as
+//     "0 9 * * *; 30 16 * * *", for their union. An instant that more than one
+//     of them produces runs once.
+//
+// Calendar parts use the location of the time passed to Next; wrap the
+// result in [In] to choose one.
+func ParseSchedule(text string) (Schedule, error) {
+	var parts []Schedule
+	for part := range strings.SplitSeq(text, ";") {
+		rule, err := parseRule(strings.TrimSpace(part))
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, rule)
+	}
+	if len(parts) == 1 {
+		return parts[0], nil
+	}
+	return union(parts), nil
+}
+
+func parseRule(text string) (Schedule, error) {
+	if arg, ok := strings.CutPrefix(text, "@every"); ok && (arg == "" || arg[0] == ' ') {
+		d, err := time.ParseDuration(strings.TrimSpace(arg))
+		if err != nil || d <= 0 {
+			return nil, errs.New(fmt.Sprintf("tick: %q: expected a positive duration", text))
+		}
+		return Every(d), nil
+	}
+	if arg, ok := strings.CutPrefix(text, "@once"); ok && (arg == "" || arg[0] == ' ') {
+		at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(arg))
+		if err != nil {
+			return nil, errs.New(fmt.Sprintf("tick: %q: expected an RFC 3339 instant", text))
+		}
+		return Once(at), nil
+	}
+	if text == "" {
+		return nil, errs.New("tick: empty schedule")
+	}
+	return Parse(text)
+}
+
+// union runs at every instant of each of its schedules.
+type union []Schedule
+
+func (u union) Next(after time.Time) time.Time {
+	var next time.Time
+	for _, rule := range u {
+		if at := rule.Next(after); !at.IsZero() && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	return next
 }
