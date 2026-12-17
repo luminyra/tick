@@ -3,7 +3,7 @@ module github.com/luminyra/tick/examples/withsrv
 go 1.27
 
 require (
-	github.com/luminyra/srv v0.4.0
+	github.com/luminyra/srv v0.7.0
 	github.com/luminyra/tick v0.3.0
 )
 
