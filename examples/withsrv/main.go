@@ -28,7 +28,10 @@ func main() {
 	ctx, stop := srv.SignalContext(context.Background())
 	defer stop()
 
-	app := srv.New(srv.Config{})
+	app, err := srv.New(srv.Config{})
+	if err != nil {
+		log.Fatal(err)
+	}
 	var sched tick.Scheduler
 	sched.Add(catalogRefresh(app.Stop))
 	app.Add(srv.Serve("jobs", &sched))

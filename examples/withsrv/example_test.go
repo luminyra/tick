@@ -8,7 +8,10 @@ import (
 )
 
 func Example() {
-	app := srv.New(srv.Config{})
+	app, err := srv.New(srv.Config{})
+	if err != nil {
+		panic(err)
+	}
 	var sched tick.Scheduler
 	// This job refreshes the product catalog once and then stops the service.
 	sched.Add(catalogRefresh(app.Stop))
