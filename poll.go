@@ -14,7 +14,17 @@ import (
 const (
 	defaultPollInterval = 10 * time.Second
 	pollBatch           = 100 // Due entries read per query.
+	// storeTimeout bounds each Store call of the poll loop, so a stuck
+	// database delays polling instead of stopping it.
+	storeTimeout = 30 * time.Second
 )
+
+// storeCall runs a Store call of the poll loop with storeTimeout.
+func storeCall[T any](s *Scheduler, call func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(s.runCtx, storeTimeout)
+	defer cancel()
+	return call(ctx)
+}
 
 // resume catches up a durable job when its loop starts. A job that has
 // never fired records the start as its baseline instead, so the
@@ -114,7 +124,9 @@ func (s *Scheduler) pollOnce(handlers []string) time.Duration {
 	}
 	interval = min(interval, maxWait)
 	now := time.Now()
-	entries, err := s.Store.Due(s.runCtx, now.Add(interval), handlers, pollBatch)
+	entries, err := storeCall(s, func(ctx context.Context) ([]Entry, error) {
+		return s.Store.Due(ctx, now.Add(interval), handlers, pollBatch)
+	})
 	if err != nil {
 		if context.Cause(s.runCtx) == nil { // Not a forced shutdown.
 			s.logger().Error("tick: reading due entries failed", "error", err)
@@ -154,11 +166,17 @@ func (s *Scheduler) process(e Entry, now time.Time) bool {
 	s.mu.Unlock()
 
 	rule, err := entrySchedule(e)
+	if err == nil {
+		// The catch-up policy sizes the slices below; a bad one would panic.
+		err = e.CatchUp.validate()
+	}
 	if err != nil {
 		// Save validates entries, so another writer stored this one. Stop
 		// it rather than read it again in every round.
-		s.logger().Error("tick: stored entry has an invalid schedule and is stopped", "job", e.Handler, "entry", e.ID, "error", err)
-		won, _ := s.Store.Advance(s.runCtx, e, Mark{LastFired: e.LastFired})
+		s.logger().Error("tick: stored entry is invalid and is stopped", "job", e.Handler, "entry", e.ID, "error", err)
+		won, _ := storeCall(s, func(ctx context.Context) (bool, error) {
+			return s.Store.Advance(ctx, e, Mark{LastFired: e.LastFired})
+		})
 		return won
 	}
 	next := func(after time.Time) fp.Option[time.Time] { return loop.nextOf(rule, after) }
@@ -167,7 +185,9 @@ func (s *Scheduler) process(e Entry, now time.Time) bool {
 	last := due[len(due)-1]
 	advanced := Mark{LastFired: last.UTC(), NextRun: next(last).OrZero().UTC()}
 	picks := e.CatchUp.pick(due, now)
-	won, err := s.Store.Advance(s.runCtx, e, advanced)
+	won, err := storeCall(s, func(ctx context.Context) (bool, error) {
+		return s.Store.Advance(ctx, e, advanced)
+	})
 	if !loop.claimed(picks, won, err, "advance") {
 		return false
 	}
@@ -189,7 +209,7 @@ func (s *Scheduler) pruneLoops() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, loop := range s.entries {
-		if !loop.active && loop.waiting == nil && loop.queued.IsNone() {
+		if loop.active == 0 && loop.waiting == nil && loop.queued.IsNone() {
 			delete(s.entries, id)
 		}
 	}

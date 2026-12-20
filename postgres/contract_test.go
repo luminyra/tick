@@ -218,6 +218,16 @@ func (r *recorder) ran() []time.Time {
 	return slices.Clone(r.runs)
 }
 
+// ranAfter fails if one of runs was scheduled after since.
+func ranAfter(t *testing.T, what string, runs []time.Time, since time.Time) {
+	t.Helper()
+	for _, at := range runs {
+		if at.After(since) {
+			t.Fatalf("%s ran at %v, after %v: %v", what, at, since, runs)
+		}
+	}
+}
+
 // eventually polls cond until it holds or ten seconds pass.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -318,7 +328,7 @@ func runScheduling(t *testing.T, store *Store) {
 		if _, err := first.Save(ctx, tick.Entry{ID: "replicas", Handler: "remind", Spec: "@every 1s"}); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(3500 * time.Millisecond)
+		eventually(t, "runs on both schedulers", func() bool { return len(rec.ran()) >= 3 && len(pulses.ran()) >= 15 })
 		_ = first.Close()
 		_ = second.Close()
 		for name, want := range map[string]int{"entry": 3, "durable job": 15} {
@@ -355,12 +365,12 @@ func runScheduling(t *testing.T, store *Store) {
 		if _, err := s.Pause(ctx, "live", true); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(100 * time.Millisecond)
-		paused := len(rec.ran())
+		// An occurrence claimed before the pause may still run, however slow
+		// the database is; none scheduled after it may.
+		pausedAt := time.Now()
 		time.Sleep(1500 * time.Millisecond)
-		if got := len(rec.ran()); got != paused {
-			t.Fatalf("a paused entry ran: %d, then %d: %v", paused, got, rec.ran())
-		}
+		ranAfter(t, "a paused entry", rec.ran(), pausedAt)
+		paused := len(rec.ran())
 		if _, err := s.Pause(ctx, "live", false); err != nil {
 			t.Fatal(err)
 		}
@@ -368,12 +378,9 @@ func runScheduling(t *testing.T, store *Store) {
 		if err := s.Remove(ctx, "live"); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(100 * time.Millisecond)
-		removed := len(rec.ran())
+		removedAt := time.Now()
 		time.Sleep(1500 * time.Millisecond)
-		if got := len(rec.ran()); got != removed {
-			t.Fatalf("a removed entry ran: %d, then %d", removed, got)
-		}
+		ranAfter(t, "a removed entry", rec.ran(), removedAt)
 		rec.mu.Lock()
 		defer rec.mu.Unlock()
 		if string(rec.f[0].Entry.Payload) != "p" {

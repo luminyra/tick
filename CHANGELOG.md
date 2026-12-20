@@ -6,6 +6,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+Released as `v0.3.1`.
+
+### Fixed
+
+- A stored entry with an invalid catch-up policy, written by another writer than `Save`, no longer panics the poll loop and crashes the process. It is logged and stopped like an entry with an invalid spec.
+- A `Concurrent` handler's entry no longer loses its overlap bookkeeping when one of several active runs finishes: the scheduler counts active runs instead of flagging one.
+- Each store call of the poll loop times out after 30 seconds, so a stuck database delays polling instead of blocking it forever.
+- postgres: the contract tests no longer depend on sleep-based baselines that failed on a slow database.
+
 ## [postgres 0.1.1] - 2026-12-19
 
 Released as `postgres/v0.1.1`.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -416,10 +417,33 @@ func TestEntryStoreFailures(t *testing.T) {
 		startScheduler(t, s)
 		defer s.Close()
 		waitForTick(time.Second)
-		if !strings.Contains(logged(buf, mu), "invalid schedule and is stopped") {
+		if !strings.Contains(logged(buf, mu), "stored entry is invalid and is stopped") {
 			t.Fatalf("log = %s", logged(buf, mu))
 		}
 		if e, _ := store.Entry(t.Context(), "bad"); !e.NextRun.IsZero() {
+			t.Fatalf("invalid entry still scheduled: %+v", e)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		var store MemoryStore
+		logger, buf, mu := capture()
+		var rec recorder
+		s := handlerScheduler(t, &store, &rec, Handler{})
+		s.Logger = logger
+		// Another writer stored a catch-up policy that Save would have
+		// rejected; sizing the replay by it used to panic the poll loop.
+		bad := Entry{ID: "bad", Handler: "remind", Spec: "@every 1m", CatchUp: CatchUp{Missed: FireEach, Limit: -1},
+			NextRun: time.Now().Add(-time.Hour)}
+		if _, err := store.Save(t.Context(), bad, Mark{}); err != nil {
+			t.Fatal(err)
+		}
+		startScheduler(t, s)
+		defer s.Close()
+		waitForTick(time.Second)
+		if !strings.Contains(logged(buf, mu), "stored entry is invalid and is stopped") {
+			t.Fatalf("log = %s", logged(buf, mu))
+		}
+		if e, _ := store.Entry(t.Context(), "bad"); !e.NextRun.IsZero() || len(rec.ran()) != 0 {
 			t.Fatalf("invalid entry still scheduled: %+v", e)
 		}
 	})
@@ -448,6 +472,37 @@ func TestEntryOverlap(t *testing.T) {
 	})
 }
 
+// A Concurrent entry with two overlapping runs keeps its loop until both
+// finish: the end of the first run must not let pruneLoops drop it.
+func TestPruneKeepsConcurrentRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var rec recorder
+		release := make(chan struct{}, 2)
+		s := handlerScheduler(t, &MemoryStore{}, &rec, Handler{Overlap: Concurrent, Run: func(context.Context, Firing) error {
+			<-release
+			return nil
+		}})
+		s.PollInterval = time.Second
+		save(t, s, Entry{ID: "c", Handler: "remind", Spec: "@every 1m"})
+		startScheduler(t, s)
+		defer s.Close()
+		waitForTick(2 * time.Minute) // Two runs are active.
+		s.mu.Lock()
+		loop := s.entries["remind/c"]
+		s.mu.Unlock()
+		release <- struct{}{} // One of them finishes.
+		waitForTick(2 * time.Second)
+		s.mu.Lock()
+		kept, active := s.entries["remind/c"] == loop, loop.active
+		s.mu.Unlock()
+		if !kept || active != 1 {
+			t.Fatalf("loop kept = %v, active = %d", kept, active)
+		}
+		release <- struct{}{}
+		synctest.Wait()
+	})
+}
+
 func TestFireAllBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var rec recorder
@@ -463,14 +518,14 @@ func TestFireAllBatch(t *testing.T) {
 		batch := []occurrence{{scheduled: now, claimed: true, exact: true, run: run}, {scheduled: now.Add(time.Second), claimed: true, exact: true, run: run}}
 		s.mu.Lock()
 		loop := s.newLoop(Job{Name: "batch"}, "")
-		loop.active = true
+		loop.active = 1
 		s.mu.Unlock()
 		loop.fireAll(batch) // Overlaps the active run.
 		if got := rec.outcomes(); got[Overlapped] != 2 {
 			t.Fatalf("outcomes = %v", got)
 		}
 		s.mu.Lock()
-		loop.active = false
+		loop.active = 0
 		s.mu.Unlock()
 		loop.fireAll(batch)
 		<-started
@@ -588,4 +643,41 @@ func TestMemoryStore(t *testing.T) {
 	if last, _ := m.LastFired(ctx, "job"); !last.Equal(base.Add(time.Hour)) {
 		t.Fatalf("LastFired = %v", last)
 	}
+}
+
+// stuckStore blocks its first Due call until the context ends, like a
+// database that stops answering.
+type stuckStore struct {
+	MemoryStore
+	calls atomic.Int32
+}
+
+func (s *stuckStore) Due(ctx context.Context, until time.Time, handlers []string, limit int) ([]Entry, error) {
+	if s.calls.Add(1) == 1 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.MemoryStore.Due(ctx, until, handlers, limit)
+}
+
+func TestPollStoreTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &stuckStore{}
+		logger, buf, mu := capture()
+		var rec recorder
+		s := handlerScheduler(t, store, &rec, Handler{})
+		s.Logger = logger
+		s.PollInterval = time.Second
+		save(t, s, Entry{ID: "r", Handler: "remind", Spec: "@every 1m"})
+		startScheduler(t, s)
+		defer s.Close()
+		waitForTick(storeTimeout)
+		if !strings.Contains(logged(buf, mu), "reading due entries failed") {
+			t.Fatalf("log = %s", logged(buf, mu))
+		}
+		waitForTick(time.Minute)
+		if len(rec.ran()) != 1 {
+			t.Fatalf("ran = %v", rec.ran())
+		}
+	})
 }

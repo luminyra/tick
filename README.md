@@ -267,9 +267,9 @@ If an occurrence is also due on time, `FireOnce` runs only that one. Caught-up r
 
 - **Once per occurrence across replicas.** Before running an occurrence, a replica records it in the store with a compare-and-set: `Store.Advance` moves an entry's run marks only if the entry is not paused and its spec, location and run marks still hold the values the replica read, and `Store.RecordFired` moves a durable job's last occurrence only forward. The replica that wins runs the occurrence; the others report `ClaimedElsewhere`. A catch-up records its latest occurrence once for all the runs it selects.
 - **At most once.** The record comes first, so a process that crashes after recording an occurrence and before finishing it does not run it again after the restart. A failed, timed-out or panicking run reports its outcome like any other job and is not retried.
-- **Store failures.** If recording fails, the selected occurrences report `Failed` and do not run; a durable job tries again at its next occurrence and an entry at the next poll. If a durable job cannot read its last occurrence at startup, it logs the error and continues without catching up.
+- **Store failures.** If recording fails, the selected occurrences report `Failed` and do not run; a durable job tries again at its next occurrence and an entry at the next poll. Each store call of the poll loop times out after 30 seconds, so a database that stops answering delays polling instead of stopping it. If a durable job cannot read its last occurrence at startup, it logs the error and continues without catching up.
 - **Clocks.** Due times and the one-minute threshold use each replica's clock. Replicas need roughly synchronized clocks, as with `Claimer`.
-- **Schedules.** A durable job's schedule must produce the same instants after a restart, as `Every` and the calendar schedules do. A stored entry whose spec another writer made invalid is logged and stopped by clearing its `NextRun`.
+- **Schedules.** A durable job's schedule must produce the same instants after a restart, as `Every` and the calendar schedules do. A stored entry whose spec, zone or catch-up policy another writer made invalid is logged and stopped by clearing its `NextRun`.
 
 ## How it works
 

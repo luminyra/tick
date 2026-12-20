@@ -316,7 +316,7 @@ type jobLoop struct {
 	admit     context.Context // Like ctx, but also ends when shutdown begins.
 	slots     *conc.Semaphore
 	holder    Holder // Set for a Skip job with a Timeout when the Claimer can hold leases.
-	active    bool
+	active    int    // Runs started and not yet finished; several under Concurrent.
 	// waiting is non-nil only while a worker is blocked on the global
 	// semaphore. resumed marks the end of that wait for a late timer or claim.
 	waiting chan struct{}
@@ -408,7 +408,7 @@ func (j *jobLoop) fire(o occurrence) bool {
 		s.mu.Unlock()
 		s.observe(j.event(o.scheduled, Overlapped, nil))
 		return true
-	case !j.active || j.job.Overlap == Concurrent:
+	case j.active == 0 || j.job.Overlap == Concurrent:
 		j.launch(o)
 		s.mu.Unlock()
 	case j.job.Overlap == Queue && j.queued.IsNone():
@@ -440,14 +440,14 @@ func (j *jobLoop) fireAll(occurrences []occurrence) {
 		s.mu.Unlock()
 		return
 	}
-	if j.active && j.job.Overlap != Concurrent {
+	if j.active > 0 && j.job.Overlap != Concurrent {
 		s.mu.Unlock()
 		for _, o := range occurrences {
 			s.observe(j.event(o.scheduled, Overlapped, nil))
 		}
 		return
 	}
-	j.active = true
+	j.active++
 	s.work.Go(func() {
 		defer j.finish()
 		for _, o := range occurrences {
@@ -493,7 +493,7 @@ func (j *jobLoop) nextOf(rule Schedule, after time.Time) fp.Option[time.Time] {
 // queue is called with the scheduler lock held, after a claim for o. The
 // active run may have finished while the claim was in flight; start o then.
 func (j *jobLoop) queue(o occurrence) {
-	if j.active {
+	if j.active > 0 {
 		j.queued = fp.Some(o)
 	} else {
 		j.launch(o)
@@ -533,7 +533,7 @@ func (j *jobLoop) claimQueued(o occurrence) {
 // launch is called with the scheduler lock held. Deferred completion also
 // hands off queued work when a job exits its worker with runtime.Goexit.
 func (j *jobLoop) launch(o occurrence) {
-	j.active = true
+	j.active++
 	j.scheduler.work.Go(func() {
 		defer j.finish()
 		j.execute(o)
@@ -573,7 +573,7 @@ func (j *jobLoop) acquireSlot(o occurrence) (Outcome, error) {
 func (j *jobLoop) finish() {
 	s := j.scheduler
 	s.mu.Lock()
-	j.active = false
+	j.active--
 	queued, ok := j.queued.Get()
 	j.queued = fp.None[occurrence]()
 	if !ok {
