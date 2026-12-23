@@ -12,7 +12,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/luminyra/cask"
@@ -24,7 +23,8 @@ import (
 type Config struct {
 	// Table is the prefix of the two tables, <Table>_schedules and
 	// <Table>_runs. It must be a plain SQL identifier, optionally qualified
-	// with a schema. Empty means "tick".
+	// with a schema, and have at most 43 bytes after the schema, so that
+	// PostgreSQL does not cut the names of the indexes. Empty means "tick".
 	Table string
 }
 
@@ -36,6 +36,7 @@ type Config struct {
 type Store struct {
 	db              *cask.DB
 	schedules, runs string
+	index           string // Prefix of the index names, which have no schema.
 }
 
 var _ tick.Store = (*Store)(nil)
@@ -53,30 +54,12 @@ func New(db *cask.DB, cfg Config) (*Store, error) {
 	if table == "" {
 		table = "tick"
 	}
-	if !identifier(table) {
-		return nil, errs.New("tick: postgres: invalid table prefix " + table)
+	// The longest name made of it is that of the index <Table>_schedules_namespace.
+	_, base, err := cask.SplitName(table, 63-len("_schedules_namespace"))
+	if err != nil {
+		return nil, errs.Wrap(err, "tick: postgres: table prefix")
 	}
-	return &Store{db: db, schedules: table + "_schedules", runs: table + "_runs"}, nil
-}
-
-// identifier accepts a name of letters, digits and underscores that does
-// not start with a digit, optionally qualified with a schema name.
-func identifier(s string) bool {
-	parts := strings.Split(s, ".")
-	if len(parts) > 2 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" || part[0] >= '0' && part[0] <= '9' {
-			return false
-		}
-		for _, c := range []byte(part) {
-			if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
-				return false
-			}
-		}
-	}
-	return true
+	return &Store{db: db, schedules: table + "_schedules", runs: table + "_runs", index: base + "_schedules_"}, nil
 }
 
 // Schema returns the statements that create the tables and indexes if they
@@ -98,19 +81,10 @@ func (s *Store) Schema() []string {
 	next_run      BIGINT,
 	updated       BIGINT NOT NULL
 )`,
-		"CREATE INDEX IF NOT EXISTS " + indexName(s.schedules, "due") + " ON " + s.schedules + " (next_run) WHERE NOT paused AND next_run IS NOT NULL",
-		"CREATE INDEX IF NOT EXISTS " + indexName(s.schedules, "namespace") + " ON " + s.schedules + " (namespace, id)",
+		"CREATE INDEX IF NOT EXISTS " + s.index + "due" + " ON " + s.schedules + " (next_run) WHERE NOT paused AND next_run IS NOT NULL",
+		"CREATE INDEX IF NOT EXISTS " + s.index + "namespace" + " ON " + s.schedules + " (namespace, id)",
 		"CREATE TABLE IF NOT EXISTS " + s.runs + " (job TEXT PRIMARY KEY, last_fired BIGINT NOT NULL)",
 	}
-}
-
-// indexName names an index after its table, without the table's schema,
-// which an index always shares.
-func indexName(table, suffix string) string {
-	if _, name, ok := strings.Cut(table, "."); ok {
-		table = name
-	}
-	return table + "_" + suffix
 }
 
 type row struct {

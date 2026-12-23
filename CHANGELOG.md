@@ -12,6 +12,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A durable job that could not read its last occurrence at startup, or record its baseline, tries again and catches up. Before, it went on without catching up.
 - The store calls of durable jobs time out after 30 seconds, as those of the poll loop do.
 
+### Changed
+
+- postgres: `New` checks `Config.Table` with `cask.SplitName`, which refuses the names it refused before, and also a prefix of more than 43 bytes after the schema: PostgreSQL would cut the names of its indexes, so that two of them could become the same.
+
 ## [0.3.1] - 2026-12-20
 
 Released as `v0.3.1`.

@@ -63,7 +63,7 @@ func TestNew(t *testing.T) {
 	if _, err := New(mysql, Config{}); err == nil || !strings.Contains(err.Error(), "unsupported dialect") {
 		t.Errorf("New(mysql) = %v", err)
 	}
-	for _, bad := range []string{"1tick", "tick-jobs", "a.b.c", ".tick", "tick.", "tick;drop"} {
+	for _, bad := range []string{"1tick", "tick-jobs", "a.b.c", ".tick", "tick.", "tick;drop", strings.Repeat("t", 44), "app." + strings.Repeat("t", 44)} {
 		if _, err := New(db, Config{Table: bad}); err == nil {
 			t.Errorf("table %q accepted", bad)
 		}
@@ -71,6 +71,9 @@ func TestNew(t *testing.T) {
 	store, err := New(db, Config{Table: "app.Tick_2"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := New(db, Config{Table: "app." + strings.Repeat("t", 43)}); err != nil {
+		t.Error(err)
 	}
 	schema := strings.Join(store.Schema(), "\n")
 	for _, want := range []string{"app.Tick_2_schedules (", "INDEX IF NOT EXISTS Tick_2_schedules_due ON app.Tick_2_schedules", "app.Tick_2_runs"} {
