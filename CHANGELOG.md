@@ -6,9 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [postgres 0.1.2] - 2026-12-23
+
+Released as `postgres/v0.1.2`.
+
 ### Changed
 
 - postgres: `New` checks `Config.Table` with `cask.SplitName`, which refuses the names it refused before, and also a prefix of more than 43 bytes after the schema: PostgreSQL would cut the names of its indexes, so that two of them could become the same.
+- postgres requires cask v0.8.0 and tick v0.4.0.
 
 ## [0.4.0] - 2026-12-23
 
