@@ -472,7 +472,7 @@ func TestDurableJobStoreFailures(t *testing.T) {
 		s.Add(Job{Name: "a", Schedule: Every(time.Hour), Run: rec.job, Durable: true})
 		startScheduler(t, s)
 		defer s.Close()
-		if !strings.Contains(logged(buf, mu), "missed occurrences are not caught up") {
+		if !strings.Contains(logged(buf, mu), "tick: read the last occurrence failed") {
 			t.Fatalf("log = %s", logged(buf, mu))
 		}
 		store.set("record", boom)
@@ -480,7 +480,7 @@ func TestDurableJobStoreFailures(t *testing.T) {
 		if got := rec.outcomes(); got[Failed] != 1 || len(rec.ran()) != 0 {
 			t.Fatalf("outcomes = %v, runs = %v", got, rec.ran())
 		}
-		if e := rec.event(0); !errors.Is(e.Err, boom) || !strings.Contains(e.Err.Error(), "record: boom") {
+		if e := rec.event(0); !errors.Is(e.Err, boom) || !strings.Contains(e.Err.Error(), "read the last occurrence: boom") {
 			t.Fatalf("event = %+v", e)
 		}
 		s.Close()
@@ -493,7 +493,7 @@ func TestDurableJobStoreFailures(t *testing.T) {
 		s.Add(Job{Name: "b", Schedule: Every(time.Hour), Run: func(context.Context) error { return nil }, Durable: true})
 		startScheduler(t, s)
 		defer s.Close()
-		if !strings.Contains(logged(buf, mu), "recording the baseline failed") {
+		if !strings.Contains(logged(buf, mu), "tick: record the baseline failed") {
 			t.Fatalf("log = %s", logged(buf, mu))
 		}
 		s.Close()
@@ -538,6 +538,115 @@ func TestDurableJobStoreFailures(t *testing.T) {
 			t.Fatalf("outcomes = %v", got)
 		}
 		s.Close()
+	})
+}
+
+// An occurrence whose record fails stays due: the job tries again until the
+// Store answers, and the catch-up policy decides what then runs. Each
+// occurrence is reported as failed once, however many tries it takes.
+func TestDurableJobRetriesTheStore(t *testing.T) {
+	const h = time.Hour
+	for name, tc := range map[string]struct {
+		catchUp  CatchUp
+		from, to time.Duration // The outage, from the start.
+		until    time.Duration // When the runs and events are read.
+		runs     []time.Duration
+		failed   int
+	}{
+		"a short outage delays the run":    {CatchUp{}, h - 5*time.Second, h + 25*time.Second, h + time.Minute, []time.Duration{h}, 1},
+		"a missed run is skipped":          {CatchUp{}, h - 5*time.Second, h + 10*time.Minute, 2*h + time.Minute, []time.Duration{2 * h}, 1},
+		"a missed run is caught up":        {CatchUp{Missed: FireOnce}, h - 5*time.Second, h + 10*time.Minute, h + 11*time.Minute, []time.Duration{h}, 1},
+		"one run stands for several":       {CatchUp{Missed: FireOnce}, h - 5*time.Second, 3*h + 10*time.Minute, 4*h + time.Minute, []time.Duration{3 * h, 4 * h}, 3},
+		"each missed run is caught up":     {CatchUp{Missed: FireEach}, h - 5*time.Second, 3*h + 10*time.Minute, 4*h + time.Minute, []time.Duration{h, 2 * h, 3 * h, 4 * h}, 3},
+		"old runs are dropped":             {CatchUp{Missed: FireEach, Within: 90 * time.Minute}, h - 5*time.Second, 3*h + 10*time.Minute, 3*h + 11*time.Minute, []time.Duration{2 * h, 3 * h}, 3},
+		"an outage at the start is waited": {CatchUp{Missed: FireOnce}, 0, 35 * time.Minute, h + time.Minute, []time.Duration{0, h}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := &faultyStore{}
+				if _, err := store.RecordFired(t.Context(), "report", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				// An outage from the start hides an occurrence missed before it.
+				start := time.Now()
+				if tc.from == 0 {
+					time.Sleep(h + 30*time.Minute)
+					start = start.Add(h)
+				}
+				outage := func(err error) {
+					store.set("record", err)
+					store.set("last", err)
+				}
+				if tc.from == 0 {
+					outage(errors.New("down"))
+				}
+				var rec recorder
+				// Two replicas share the Store and the outage.
+				for range 2 {
+					s := &Scheduler{Store: store, Observe: rec.observe, Logger: slog.New(slog.DiscardHandler)}
+					s.Add(Job{Name: "report", Schedule: Every(h), Run: rec.job, Durable: true, CatchUp: tc.catchUp})
+					startScheduler(t, s)
+					defer func() { _ = s.Close() }()
+				}
+				time.Sleep(time.Until(start.Add(tc.from)))
+				outage(errors.New("down"))
+				time.Sleep(time.Until(start.Add(tc.to)))
+				outage(nil)
+				time.Sleep(time.Until(start.Add(tc.until)))
+				synctest.Wait()
+				if got := rec.ran(); !sameInstants(got, instants(start, tc.runs...)) {
+					t.Errorf("runs = %v, want %v after %v", got, tc.runs, start)
+				}
+				if got := rec.outcomes(); got[Failed] != 2*tc.failed {
+					t.Errorf("outcomes = %v, want %d failed on each replica", got, tc.failed)
+				}
+			})
+		})
+	}
+}
+
+// A record that the Store kept, though the call failed, is not run twice.
+func TestDurableJobRecordOfUnknownOutcome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &faultyStore{}
+		var rec recorder
+		calls := 0
+		store.hook = func(op string) {
+			if op == "record" {
+				if calls++; calls == 2 { // After the baseline.
+					if _, err := store.MemoryStore.RecordFired(t.Context(), "a", time.Now()); err != nil {
+						t.Error(err)
+					}
+					store.fail = map[string]error{"record": errors.New("connection lost")}
+				} else {
+					store.fail = nil
+				}
+			}
+		}
+		s := &Scheduler{Store: store, Observe: rec.observe}
+		s.Add(Job{Name: "a", Schedule: Every(time.Hour), Run: rec.job, Durable: true})
+		startScheduler(t, s)
+		defer func() { _ = s.Close() }()
+		waitForTick(time.Hour + time.Minute)
+		if got := rec.outcomes(); got[Failed] != 1 || got[ClaimedElsewhere] != 1 || len(rec.ran()) != 0 {
+			t.Fatalf("outcomes = %v, runs = %v", got, rec.ran())
+		}
+	})
+}
+
+// Shutdown does not wait for the Store to come back.
+func TestDurableJobStopsDuringAnOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &faultyStore{}
+		store.set("last", errors.New("down"))
+		s := &Scheduler{Store: store, Logger: slog.New(slog.DiscardHandler)}
+		s.Add(Job{Name: "a", Schedule: Every(time.Hour), Run: func(context.Context) error { return nil }, Durable: true})
+		startScheduler(t, s)
+		waitForTick(3 * time.Hour)
+		at := time.Now()
+		if err := s.Shutdown(t.Context()); err != nil || time.Since(at) != 0 {
+			t.Fatal(time.Since(at), err)
+		}
 	})
 }
 

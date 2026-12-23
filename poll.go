@@ -1,6 +1,7 @@
 package tick
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,61 +15,142 @@ import (
 const (
 	defaultPollInterval = 10 * time.Second
 	pollBatch           = 100 // Due entries read per query.
-	// storeTimeout bounds each Store call of the poll loop, so a stuck
-	// database delays polling instead of stopping it.
+	// storeTimeout bounds each Store call of the poll loop and of durable
+	// jobs, so a stuck database delays them instead of stopping them.
 	storeTimeout = 30 * time.Second
 )
 
-// storeCall runs a Store call of the poll loop with storeTimeout.
+// storeCall runs a Store call of a loop with storeTimeout.
 func storeCall[T any](s *Scheduler, call func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(s.runCtx, storeTimeout)
 	defer cancel()
 	return call(ctx)
 }
 
-// resume catches up a durable job when its loop starts. A job that has
-// never fired records the start as its baseline instead, so the
-// occurrences it misses before its first run are caught up after a restart
-// too.
-func (j *jobLoop) resume(start time.Time) {
-	store, name := j.scheduler.Store, j.job.Name
-	last, err := store.LastFired(j.ctx, name)
-	if err != nil {
-		j.scheduler.logger().Error("tick: reading the last occurrence failed; missed occurrences are not caught up",
-			"job", name, "error", err)
-		return
-	}
-	if last.IsZero() {
-		if _, err := store.RecordFired(j.ctx, name, start); err != nil {
-			j.scheduler.logger().Error("tick: recording the baseline failed", "job", name, "error", err)
+// pollInterval returns the time between polls, and between tries of a durable
+// job's failed Store call.
+func (s *Scheduler) pollInterval() time.Duration {
+	return min(cmp.Or(s.PollInterval, defaultPollInterval), maxWait)
+}
+
+// runDurable is the timer loop of a durable job. An occurrence stays due
+// until the Store has recorded it, by this replica or another: while the
+// Store fails, the loop tries again every PollInterval and at the next
+// occurrence, and the catch-up policy then selects what runs late.
+func (j *jobLoop) runDurable(start time.Time) {
+	loc := start.Location()
+	var first time.Time // The earliest unrecorded occurrence, once the Store told the last recorded one.
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-j.scheduler.stop:
+			return
+		case <-timer.C:
 		}
-		return
-	}
-	if first, ok := j.next(last.In(start.Location())).Get(); ok {
-		j.dispatchDue(first, start)
+		if first.IsZero() {
+			at, op, err := j.resume(start)
+			if err != nil {
+				timer.Reset(j.storeFailed(j.next(start).OrZero(), time.Now().In(loc), op, err))
+				continue
+			}
+			if first = at; first.IsZero() {
+				return // The schedule has ended.
+			}
+		}
+		now := time.Now().In(loc)
+		if !first.After(now) {
+			last, err := j.dispatchDue(first, now)
+			if err != nil {
+				timer.Reset(j.storeFailed(first, now, "record", err))
+				continue
+			}
+			if first = j.next(last).OrZero(); first.IsZero() {
+				return
+			}
+		}
+		j.failing = false
+		// A capped wait, or one during which the clock was set back, ends
+		// before first is due and starts again.
+		timer.Reset(untilWithin(first))
 	}
 }
 
-// dispatchDue handles the occurrences of a durable job from first to now:
-// it records the latest of them in the Store and, if this replica records
-// it, runs those that the catch-up policy selects. It returns the latest
-// due instant, or first if none is due.
-func (j *jobLoop) dispatchDue(first, now time.Time) time.Time {
-	due := dueInstants(j.next, first, now, j.job.CatchUp.keep())
-	if len(due) == 0 {
-		return first
+// resume returns the first occurrence of a durable job that the Store has
+// not recorded, or the zero time if there is none. A job that has never
+// fired records the start as its baseline, so the occurrences it misses
+// before its first run are caught up after a restart too. With an error, it
+// returns the operation that failed.
+func (j *jobLoop) resume(start time.Time) (time.Time, string, error) {
+	store, name := j.scheduler.Store, j.job.Name
+	last, err := storeCall(j.scheduler, func(ctx context.Context) (time.Time, error) { return store.LastFired(ctx, name) })
+	if err != nil {
+		return time.Time{}, "read the last occurrence", err
 	}
+	if last.IsZero() {
+		if _, err := storeCall(j.scheduler, func(ctx context.Context) (bool, error) { return store.RecordFired(ctx, name, start) }); err != nil {
+			return time.Time{}, "record the baseline", err
+		}
+		return j.next(start).OrZero(), "", nil
+	}
+	first := j.next(last.In(start.Location())).OrZero()
+	// A replica whose clock is ahead may have recorded one that is still to
+	// come here.
+	if at, ok := j.next(start).Get(); ok && (first.IsZero() || at.Before(first)) {
+		first = at
+	}
+	return first, "", nil
+}
+
+// dispatchDue handles the occurrences of a durable job from first, which is
+// due, to now: it records the latest of them in the Store and, if this
+// replica records it, runs those that the catch-up policy selects. It
+// returns the latest due instant. With an error nothing ran, unless the
+// Store recorded the instant all the same: then the next try finds it taken,
+// and the occurrence is lost rather than run twice.
+func (j *jobLoop) dispatchDue(first, now time.Time) (time.Time, error) {
+	due := dueInstants(j.next, first, now, j.job.CatchUp.keep())
 	last := due[len(due)-1]
 	picks := j.job.CatchUp.pick(due, now)
-	won, err := j.scheduler.Store.RecordFired(j.ctx, j.job.Name, last)
-	if j.claimed(picks, won, err, "record") {
+	won, err := storeCall(j.scheduler, func(ctx context.Context) (bool, error) {
+		return j.scheduler.Store.RecordFired(ctx, j.job.Name, last)
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	if j.claimed(picks, won, nil, "record") {
 		occurrences := make([]occurrence, len(picks))
 		for i, at := range picks {
 			occurrences[i] = occurrence{scheduled: at, claimed: true, exact: true}
 		}
 		j.fireAll(occurrences)
 	}
-	return last
+	return last, nil
+}
+
+// storeFailed reports a failed Store call of a durable job and returns how
+// long to wait before the next try. Of the occurrences due from first, it
+// reports each that would have run as failed, once however long the Store
+// fails, and logs the first failure when there is none.
+func (j *jobLoop) storeFailed(first, now time.Time, op string, err error) time.Duration {
+	wait := j.scheduler.pollInterval()
+	upcoming := first
+	var picks []time.Time
+	if !first.IsZero() && !first.After(now) {
+		due := dueInstants(j.next, first, now, j.job.CatchUp.keep())
+		last := due[len(due)-1]
+		picks = slices.DeleteFunc(j.job.CatchUp.pick(due, now), func(at time.Time) bool { return !at.After(j.reported) })
+		j.reported = last
+		upcoming = j.next(last).OrZero()
+	}
+	if len(picks) > 0 || !j.failing {
+		j.claimed(picks, false, err, op)
+	}
+	j.failing = true
+	if !upcoming.IsZero() {
+		wait = min(wait, untilWithin(upcoming))
+	}
+	return wait
 }
 
 // claimed reports whether a Store write claimed the picked occurrences.
@@ -118,11 +200,7 @@ func (s *Scheduler) poll() {
 
 // pollOnce runs one round and returns how long to sleep.
 func (s *Scheduler) pollOnce(handlers []string) time.Duration {
-	interval := s.PollInterval
-	if interval == 0 {
-		interval = defaultPollInterval
-	}
-	interval = min(interval, maxWait)
+	interval := s.pollInterval()
 	now := time.Now()
 	entries, err := storeCall(s, func(ctx context.Context) ([]Entry, error) {
 		return s.Store.Due(ctx, now.Add(interval), handlers, pollBatch)

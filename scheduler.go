@@ -69,7 +69,9 @@ type Scheduler struct {
 	// Durable jobs. Handlers and Durable jobs require it.
 	Store Store
 	// PollInterval is how often a scheduler with handlers looks for entries
-	// that other replicas saved or that come due. Zero means 10 seconds.
+	// that other replicas saved or that come due, and how soon a Durable job
+	// tries a failed Store call again. Zero means 10 seconds, and more than a
+	// minute counts as one.
 	PollInterval time.Duration
 
 	mu       sync.Mutex
@@ -322,13 +324,19 @@ type jobLoop struct {
 	waiting chan struct{}
 	resumed time.Time
 	queued  fp.Option[occurrence]
+
+	// These belong to the loop of a durable job: whether its last Store call
+	// failed, and the latest occurrence reported as failed for that.
+	failing  bool
+	reported time.Time
 }
 
 func (j *jobLoop) run(start time.Time) {
-	loc := start.Location()
 	if j.durable {
-		j.resume(start)
+		j.runDurable(start)
+		return
 	}
+	loc := start.Location()
 	at, ok := j.next(start).Get()
 	if !ok {
 		return
@@ -343,14 +351,6 @@ func (j *jobLoop) run(start time.Time) {
 			if d := time.Until(at); d > 0 {
 				// The wait was capped, or the wall clock was set back.
 				timer.Reset(min(d, maxWait))
-				continue
-			}
-			if j.durable {
-				last := j.dispatchDue(at, time.Now().In(loc))
-				if at, ok = j.next(last).Get(); !ok {
-					return
-				}
-				timer.Reset(untilWithin(at))
 				continue
 			}
 			// Every replica must use the same claim expiry for this
