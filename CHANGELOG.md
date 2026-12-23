@@ -6,15 +6,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- postgres: `New` checks `Config.Table` with `cask.SplitName`, which refuses the names it refused before, and also a prefix of more than 43 bytes after the schema: PostgreSQL would cut the names of its indexes, so that two of them could become the same.
+
+## [0.4.0] - 2026-12-23
+
+Released as `v0.4.0`.
+
 ### Fixed
 
 - A durable job whose occurrence could not be recorded, because its `Store` failed at that moment, no longer loses the occurrence. It tries again every `PollInterval`, 10 seconds by default, and at its next occurrence, until the store answers, and then runs what its `CatchUp` policy selects, as stored entries already did. Before, a daily job missed the day when the database was away for the seconds around its time. The occurrence reports `Failed` once and then the outcome of its run. A job with `SkipMissed`, the default, still skips an occurrence more than a minute late.
 - A durable job that could not read its last occurrence at startup, or record its baseline, tries again and catches up. Before, it went on without catching up.
 - The store calls of durable jobs time out after 30 seconds, as those of the poll loop do.
-
-### Changed
-
-- postgres: `New` checks `Config.Table` with `cask.SplitName`, which refuses the names it refused before, and also a prefix of more than 43 bytes after the schema: PostgreSQL would cut the names of its indexes, so that two of them could become the same.
 
 ## [0.3.1] - 2026-12-20
 
