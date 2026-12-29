@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1, postgres 0.1.3] - 2026-12-29
+
+Released as `v0.4.1`, `postgres/v0.1.3`.
+
+### Dependencies
+
+- [`tick`](https://github.com/luminyra/tick/compare/v0.4.0...v0.4.1) updates its Go module dependencies, including `conc v0.6.0`, `resil v0.8.1`.
+- [`postgres`](https://github.com/luminyra/tick/compare/postgres/v0.1.2...postgres/v0.1.3) updates its Go module dependencies, including `cask v0.8.1`.
+
 ## [postgres 0.1.2] - 2026-12-23
 
 Released as `postgres/v0.1.2`.
