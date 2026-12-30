@@ -108,21 +108,34 @@ func In(loc *time.Location, schedule Schedule) Schedule {
 	})
 }
 
+const (
+	// minEvery is as fine as a cron expression gets.
+	minEvery     = time.Second
+	maxSpecBytes = 4096
+	maxSpecParts = 64
+)
+
 // ParseSchedule parses the text form of a schedule that a [Store] keeps in
 // Entry.Spec:
 //
 //   - a cron expression or preset accepted by [Parse], such as "30 16 * * MON-FRI";
-//   - "@every " and a positive duration accepted by [time.ParseDuration],
-//     such as "@every 15m", for [Every];
+//   - "@every " and a duration of at least a second accepted by
+//     [time.ParseDuration], such as "@every 15m", for [Every];
 //   - "@once " and an RFC 3339 instant, such as
 //     "@once 2026-12-24T09:00:00+08:00", for [Once];
 //   - several of these separated by semicolons, such as
 //     "0 9 * * *; 30 16 * * *", for their union. An instant that more than one
 //     of them produces runs once.
 //
+// The text may come from a user, so it is at most 4096 bytes long and has at
+// most 64 parts.
+//
 // Calendar parts use the location of the time passed to Next; wrap the
 // result in [In] to choose one.
 func ParseSchedule(text string) (Schedule, error) {
+	if len(text) > maxSpecBytes || strings.Count(text, ";") >= maxSpecParts {
+		return nil, errs.New(fmt.Sprintf("tick: a schedule has at most %d bytes and %d parts", maxSpecBytes, maxSpecParts))
+	}
 	var parts []Schedule
 	for part := range strings.SplitSeq(text, ";") {
 		rule, err := parseRule(strings.TrimSpace(part))
@@ -140,8 +153,8 @@ func ParseSchedule(text string) (Schedule, error) {
 func parseRule(text string) (Schedule, error) {
 	if arg, ok := strings.CutPrefix(text, "@every"); ok && (arg == "" || arg[0] == ' ') {
 		d, err := time.ParseDuration(strings.TrimSpace(arg))
-		if err != nil || d <= 0 {
-			return nil, errs.New(fmt.Sprintf("tick: %q: expected a positive duration", text))
+		if err != nil || d < minEvery {
+			return nil, errs.New(fmt.Sprintf("tick: %q: expected a duration of at least %v", text, minEvery))
 		}
 		return Every(d), nil
 	}

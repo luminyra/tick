@@ -243,9 +243,11 @@ A running scheduler handles a change made through its own `Save`, `Pause` or `Re
 | Spec | Meaning |
 | --- | --- |
 | `30 16 * * MON-FRI` | Any cron expression or preset accepted by `Parse`, in `Location` |
-| `@every 15m` | `Every(15 * time.Minute)`, on the same UTC grid |
+| `@every 15m` | `Every(15 * time.Minute)`, on the same UTC grid; at least a second |
 | `@once 2026-12-24T09:00:00+08:00` | `Once` at an RFC 3339 instant |
 | `0 9 * * *; 30 16 * * *` | The union of the parts. An instant two parts share runs once |
+
+A spec that a user wrote can be passed on as it is: it has at most 4096 bytes and 64 parts, and none runs more often than once a second. Whether that is too often for your application is for you to check before `Save`.
 
 Each handler has its own `Overlap` and `Timeout`, applied to each entry separately: with `Skip`, the next occurrence of an entry reports `Overlapped` while that entry's previous run is still active. Events of entries carry the handler name in `Event.Job` and the entry's ID in `Event.Entry`, and their run contexts add an `entry` log attribute. Leases and claim keys name an entry `<handler>/<id>`.
 

@@ -162,9 +162,55 @@ func TestParseSchedule(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range []string{"", ";", "@every", "@every 0s", "@every -1m", "@every soon", "@once", "@once tomorrow", "0 9 * *", "@hourly; @bogus", "@everyday"} {
+	for _, bad := range []string{"", ";", "@every", "@every 0s", "@every -1m", "@every 1ns", "@every 999ms", "@every soon", "@once", "@once tomorrow", "0 9 * *", "@hourly; @bogus", "@everyday"} {
 		if _, err := ParseSchedule(bad); err == nil {
 			t.Errorf("ParseSchedule(%q) succeeded", bad)
+		}
+	}
+	for spec, ok := range map[string]bool{
+		"@every 1s":                              true,
+		strings.Repeat("@daily;", 63) + "@daily": true,
+		strings.Repeat("@daily;", 64) + "@daily": false,
+		"@daily" + strings.Repeat(" ", 4096):     false,
+	} {
+		if _, err := ParseSchedule(spec); (err == nil) != ok {
+			t.Errorf("ParseSchedule of %d bytes: %v", len(spec), err)
+		}
+	}
+}
+
+// However dense a schedule is, and wherever it is dense, the latest instants
+// are found in a bounded number of steps.
+func TestDueInstantsDense(t *testing.T) {
+	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		rule Schedule
+		now  time.Time
+		last time.Time
+	}{
+		{"nanoseconds", Every(1), first.Add(time.Hour), first.Add(time.Hour)},
+		{"a dense month long ago", MustParse("* * * * 1 *"), first.AddDate(0, 6, 0), first.AddDate(0, 1, 0).Add(-time.Second)},
+		{"the month has begun", MustParse("* * * * 1 *"), first.Add(90 * time.Second), first.Add(90 * time.Second)},
+	} {
+		for _, keep := range []int{1, 2, 11, 1001} {
+			steps := 0
+			due := dueInstants(func(after time.Time) fp.Option[time.Time] {
+				steps++
+				at := tc.rule.Next(after)
+				return fp.OptionOf(at, !at.IsZero())
+			}, first, tc.now, keep)
+			if len(due) == 0 || !due[len(due)-1].Equal(tc.last) || keep <= 11 && len(due) != keep {
+				t.Errorf("%s, keep %d: %d instants, last %v", tc.name, keep, len(due), due[len(due)-1:])
+			}
+			for i, at := range due[1:] {
+				if gap := at.Sub(due[i]); gap != time.Second && gap != 1 {
+					t.Fatalf("%s, keep %d: a gap of %v", tc.name, keep, gap)
+				}
+			}
+			if steps > 500_000 {
+				t.Errorf("%s, keep %d: %d steps", tc.name, keep, steps)
+			}
 		}
 	}
 }

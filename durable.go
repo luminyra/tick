@@ -191,7 +191,8 @@ type nextFunc func(time.Time) fp.Option[time.Time]
 // dueInstants returns up to keep of the latest instants of next in
 // [first, now], in order. It widens a window back from now until the window
 // holds keep instants or reaches first, so a long outage of a frequent
-// schedule does not enumerate every missed instant.
+// schedule does not enumerate every missed instant. A window that holds many
+// more, since the schedule runs in bursts, narrows again.
 func dueInstants(next nextFunc, first, now time.Time, keep int) []time.Time {
 	if first.After(now) {
 		return nil
@@ -204,26 +205,44 @@ func dueInstants(next nextFunc, first, now time.Time, keep int) []time.Time {
 		}
 		tail = append(tail, at)
 	}
-	for span := time.Minute; ; span *= 8 {
-		tail = tail[:0]
-		lo := now.Add(-span)
-		whole := span > 100*365*24*time.Hour || !lo.After(first)
-		cursor := lo
-		if whole {
-			add(first)
-			cursor = first
-		}
-		for {
+	most := 100 + 8*keep // An even schedule stays below this when the window widens.
+	// fill sets tail to the latest instants after cursor, and reports false
+	// when there are too many to go through.
+	fill := func(cursor time.Time) bool {
+		for range most {
 			at, ok := next(cursor).Get()
 			if !ok || at.After(now) {
-				break
+				return true
 			}
 			add(at)
 			cursor = at
 		}
+		return false
+	}
+	few := now // A window from here holds fewer than keep instants.
+	for span := time.Minute; ; span *= 8 {
+		tail = tail[:0]
+		lo := now.Add(-span)
+		whole := span > 100*365*24*time.Hour || !lo.After(first)
+		if whole {
+			add(first)
+			lo = first
+		}
+		done := fill(lo)
+		for !done && few.Sub(lo) > 1 {
+			mid := lo.Add(few.Sub(lo) / 2)
+			tail = tail[:0]
+			switch done = fill(mid); {
+			case !done:
+				lo = mid
+			case len(tail) < keep:
+				few, done = mid, false
+			}
+		}
 		if whole || len(tail) == keep {
 			return tail
 		}
+		few = lo
 	}
 }
 

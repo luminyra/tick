@@ -411,8 +411,11 @@ func TestEntryStoreFailures(t *testing.T) {
 		s.Logger = logger
 		// Another writer stored an entry that Save would have rejected.
 		bad := Entry{ID: "bad", Handler: "remind", Spec: "whenever", NextRun: time.Now().Add(time.Second)}
-		if _, err := store.Save(t.Context(), bad, Mark{}); err != nil {
-			t.Fatal(err)
+		dense := Entry{ID: "dense", Handler: "remind", Spec: "@every 1ns", NextRun: bad.NextRun}
+		for _, e := range []Entry{bad, dense} {
+			if _, err := store.Save(t.Context(), e, Mark{}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		startScheduler(t, s)
 		defer s.Close()
@@ -420,8 +423,13 @@ func TestEntryStoreFailures(t *testing.T) {
 		if !strings.Contains(logged(buf, mu), "stored entry is invalid and is stopped") {
 			t.Fatalf("log = %s", logged(buf, mu))
 		}
-		if e, _ := store.Entry(t.Context(), "bad"); !e.NextRun.IsZero() {
-			t.Fatalf("invalid entry still scheduled: %+v", e)
+		for _, id := range []string{"bad", "dense"} {
+			if e, _ := store.Entry(t.Context(), id); !e.NextRun.IsZero() {
+				t.Fatalf("invalid entry still scheduled: %+v", e)
+			}
+		}
+		if _, err := s.Save(t.Context(), dense); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("Save of a dense schedule: %v", err)
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
