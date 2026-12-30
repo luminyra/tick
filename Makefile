@@ -14,7 +14,7 @@ define in_modules
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench programs check integration clean
+.PHONY: help fmt fmt-check tidy build vet fix test race cover fuzz bench programs examples check integration clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -37,10 +37,11 @@ vet: ## Run go vet
 	$(call in_modules,$(GO) vet ./...)
 
 fix: ## Fail if go fix would change a file in any module (the CI gate)
-	@status=0; for mod in $$(find . -name go.mod -not -path './.git/*' | sort); do \
-		dir=$$(dirname "$$mod"); out=$$(cd "$$dir" && $(GO) fix -diff ./...) || status=1; \
-		if [ -n "$$out" ]; then printf '%s\n' "$$out"; status=1; fi; \
-	done; exit $$status
+	@test -f go.mod && find . -name go.mod -not -path './.git/*' -exec sh -c ' \
+		status=0; for mod do \
+			dir=$${mod%/*}; out=$$(cd "$$dir" && $(GO) fix -diff ./...) || status=1; \
+			if [ -n "$$out" ]; then printf "%s\n" "$$out"; status=1; fi; \
+		done; exit $$status' sh {} +
 
 test: ## Run the tests including the cron reference suite
 	$(call in_modules,$(GO) test -count=1 ./...)
@@ -51,17 +52,27 @@ race: ## Run shuffled tests with the race detector
 cover: ## Run shuffled race tests and check library and store coverage against COVER_MIN
 	@set -e; for module in . postgres; do (cd "$$module" && \
 		$(GO) test -race -count=1 -shuffle=on -coverpkg=. -coverprofile=coverage.out ./... && \
-		total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $$NF); print $$NF }') && \
-		echo "coverage: $$total% of $$module (minimum $(COVER_MIN)%)" && \
-		awk -v total="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit !(total >= min) }'); done
+		report=$$($(GO) tool cover -func=coverage.out) && \
+		printf '%s\n' "$$report" | awk -v module="$$module" -v min="$(COVER_MIN)" '/^total:/ { print "coverage: " $$NF " of " module " (minimum " min "%)"; ok = ($$NF+0 >= min) } END { exit !ok }'); done
 
+# Discover targets in the compiled test binary. Go only warns for unmatched -fuzz.
+fuzz: export FUZZ_RUN = sh -ec 'names=$$("$$1" -test.list=^Fuzz); \
+	[ -n "$$names" ] || { echo "No fuzz targets found" >&2; exit 1; }; \
+	for name in $${FUZZ:-$$names}; do \
+		echo "$$names" | grep -Fx -- "$$name" || { echo "Unknown fuzz target $$name" >&2; exit 1; }; \
+		"$$@" -test.fuzz="^$$name$$"; \
+	done' fuzz
 fuzz: ## Fuzz the cron parser for FUZZTIME
-	$(GO) test -run='^$$' -fuzz='^FuzzParse$$' -fuzztime=$(FUZZTIME) .
+	$(GO) test -exec="$$FUZZ_RUN" -run='^$$' -fuzz=. -fuzztime=$(FUZZTIME) .
 
 bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
 	$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) . > bench.txt && cat bench.txt
 
-programs: ## Run the standalone example programs
+programs: ## Check the service lifecycle example and its output
+	cd examples/withsrv && $(GO) test -count=1 -run '^Example' .
+
+examples: programs ## Check all examples
+	$(GO) test -count=1 -run '^Example' .
 
 check: fmt-check tidy build vet fix cover fuzz programs ## Run the same checks as CI
 
