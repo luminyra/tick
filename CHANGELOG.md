@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-31
+
+Released as `v0.4.2`.
+
 ### Security
 
 - `ParseSchedule`, and with it `Scheduler.Save`, refuses an `@every` below one second, a spec longer than 4096 bytes and one of more than 64 parts. A stored entry with such a spec is stopped and logged. The catch-up of a schedule that runs in dense bursts goes through a bounded number of instants, so that no single entry can hold up the others or a shutdown.
