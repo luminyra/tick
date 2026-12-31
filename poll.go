@@ -248,6 +248,10 @@ func (s *Scheduler) process(e Entry, now time.Time) bool {
 		// The catch-up policy sizes the slices below; a bad one would panic.
 		err = e.CatchUp.validate()
 	}
+	if err == nil && e.NextRun.Before(time.Unix(0, 0)) {
+		// The store wrapped an instant that was too late for it.
+		err = errors.New("next run out of range")
+	}
 	if err != nil {
 		// Save validates entries, so another writer stored this one. Stop
 		// it rather than read it again in every round.
@@ -261,7 +265,10 @@ func (s *Scheduler) process(e Entry, now time.Time) bool {
 	loc, _ := time.LoadLocation(e.Location) // Validated by entrySchedule.
 	due := dueInstants(next, e.NextRun.In(loc), now.In(loc), e.CatchUp.keep())
 	last := due[len(due)-1]
-	advanced := Mark{LastFired: last.UTC(), NextRun: next(last).OrZero().UTC()}
+	advanced := Mark{LastFired: last.UTC()}
+	if at, ok := next(last).Get(); ok && !at.After(maxInstant) {
+		advanced.NextRun = at.UTC()
+	}
 	picks := e.CatchUp.pick(due, now)
 	won, err := storeCall(s, func(ctx context.Context) (bool, error) {
 		return s.Store.Advance(ctx, e, advanced)

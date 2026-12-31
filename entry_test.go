@@ -412,7 +412,11 @@ func TestEntryStoreFailures(t *testing.T) {
 		// Another writer stored an entry that Save would have rejected.
 		bad := Entry{ID: "bad", Handler: "remind", Spec: "whenever", NextRun: time.Now().Add(time.Second)}
 		dense := Entry{ID: "dense", Handler: "remind", Spec: "@every 1ns", NextRun: bad.NextRun}
-		for _, e := range []Entry{bad, dense} {
+		// A store wrapped the next run of these, which is after 2262.
+		far := Entry{ID: "far", Handler: "remind", Spec: "@once 2300-01-01T00:00:00Z", CatchUp: CatchUp{Missed: FireOnce},
+			NextRun: time.Unix(0, time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano())}
+		rare := Entry{ID: "rare", Handler: "remind", Spec: "@every 2498000h", CatchUp: far.CatchUp, NextRun: far.NextRun}
+		for _, e := range []Entry{bad, dense, far, rare} {
 			if _, err := store.Save(t.Context(), e, Mark{}); err != nil {
 				t.Fatal(err)
 			}
@@ -423,13 +427,28 @@ func TestEntryStoreFailures(t *testing.T) {
 		if !strings.Contains(logged(buf, mu), "stored entry is invalid and is stopped") {
 			t.Fatalf("log = %s", logged(buf, mu))
 		}
-		for _, id := range []string{"bad", "dense"} {
+		if len(rec.ran()) != 0 {
+			t.Fatalf("invalid entries ran: %v", rec.ran())
+		}
+		for _, id := range []string{"bad", "dense", "far", "rare"} {
 			if e, _ := store.Entry(t.Context(), id); !e.NextRun.IsZero() {
 				t.Fatalf("invalid entry still scheduled: %+v", e)
 			}
 		}
-		if _, err := s.Save(t.Context(), dense); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("Save of a dense schedule: %v", err)
+		for _, e := range []Entry{dense, far, rare} {
+			e.ID = "new " + e.ID
+			if _, err := s.Save(t.Context(), e); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Save of %s: %v", e.ID, err)
+			}
+		}
+		// One whose last run before 2262 has come ends with it.
+		last := Entry{ID: "last", Handler: "remind", Spec: rare.Spec, CatchUp: far.CatchUp, NextRun: time.Now()}
+		if _, err := store.Save(t.Context(), last, Mark{}); err != nil {
+			t.Fatal(err)
+		}
+		waitForTick(time.Minute)
+		if e, _ := store.Entry(t.Context(), "last"); !e.NextRun.IsZero() || len(rec.ran()) != 1 {
+			t.Fatalf("%+v after %d runs", e, len(rec.ran()))
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {

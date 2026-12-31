@@ -2,6 +2,7 @@ package tick
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -115,6 +116,10 @@ const (
 	maxSpecParts = 64
 )
 
+// A Store may keep instants as nanoseconds since 1970 in an int64, which
+// ends in the year 2262. A later one would wrap into the past and stay due.
+var maxInstant = time.Unix(0, math.MaxInt64)
+
 // ParseSchedule parses the text form of a schedule that a [Store] keeps in
 // Entry.Spec:
 //
@@ -122,7 +127,7 @@ const (
 //   - "@every " and a duration of at least a second accepted by
 //     [time.ParseDuration], such as "@every 15m", for [Every];
 //   - "@once " and an RFC 3339 instant, such as
-//     "@once 2026-12-24T09:00:00+08:00", for [Once];
+//     "@once 2026-12-24T09:00:00+08:00", for [Once], before the year 2262;
 //   - several of these separated by semicolons, such as
 //     "0 9 * * *; 30 16 * * *", for their union. An instant that more than one
 //     of them produces runs once.
@@ -163,6 +168,9 @@ func parseRule(text string) (Schedule, error) {
 		if err != nil {
 			return nil, errs.New(fmt.Sprintf("tick: %q: expected an RFC 3339 instant", text))
 		}
+		if at.After(maxInstant) {
+			return nil, errs.New(fmt.Sprintf("tick: %q: expected an instant before the year 2262", text))
+		}
 		return Once(at), nil
 	}
 	if text == "" {
@@ -179,6 +187,45 @@ func (u union) Next(after time.Time) time.Time {
 	for _, rule := range u {
 		if at := rule.Next(after); !at.IsZero() && (next.IsZero() || at.Before(next)) {
 			next = at
+		}
+	}
+	return next
+}
+
+// unionCursor is a union for one goroutine that goes through its instants in
+// order. It keeps the next instant of each part until the cursor passes it:
+// a part that rarely runs searches years for it.
+type unionCursor []cursorPart
+
+type cursorPart struct {
+	rule     Schedule
+	from, at time.Time // at is the next instant after from, and after all until it.
+	known    bool
+}
+
+func (u union) cursor() unionCursor {
+	c := make(unionCursor, len(u))
+	for i, rule := range u {
+		c[i].rule = rule
+	}
+	return c
+}
+
+func (c unionCursor) Next(after time.Time) time.Time {
+	var next time.Time
+	for i := range c {
+		p := &c[i]
+		until := p.at
+		if until.IsZero() {
+			// None within the years that a cron expression searches. From a
+			// later cursor it sees further.
+			until = p.from.AddDate(1, 0, 0)
+		}
+		if !p.known || after.Before(p.from) || !after.Before(until) {
+			p.from, p.at, p.known = after, p.rule.Next(after), true
+		}
+		if !p.at.IsZero() && (next.IsZero() || p.at.Before(next)) {
+			next = p.at
 		}
 	}
 	return next

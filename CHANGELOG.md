@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.3] - 2027-01-01
+
+Released as `v0.4.3`.
+
+### Security
+
+- `Scheduler.Save` refuses an entry whose next run is after the year 2262, and `ParseSchedule` such an `@once`. The SQL store keeps instants as nanoseconds, so a later one wrapped into the past and stayed due: the entry ran in every round, and enough of them kept all others from running. A stored entry with a wrapped next run is stopped and logged, and a schedule ends with its last run before that year.
+- Catching up an entry whose spec has many parts looks for the next instant of each part only once the last one has passed. An entry with parts that rarely or never run held up the others, and a shutdown, for seconds after a long outage.
+
 ## [0.4.2] - 2026-12-31
 
 Released as `v0.4.2`.

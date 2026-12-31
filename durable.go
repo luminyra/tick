@@ -289,7 +289,8 @@ func (s *Scheduler) Handle(name string, h Handler) {
 	s.handlers[name] = h
 }
 
-// entrySchedule parses an entry's spec in its location.
+// entrySchedule parses an entry's spec in its location. The schedule is for
+// the caller alone, not for concurrent use.
 func entrySchedule(e Entry) (Schedule, error) {
 	loc := time.UTC
 	if e.Location != "" {
@@ -301,6 +302,9 @@ func entrySchedule(e Entry) (Schedule, error) {
 	rule, err := ParseSchedule(e.Spec)
 	if err != nil {
 		return nil, err
+	}
+	if u, ok := rule.(union); ok {
+		rule = u.cursor()
 	}
 	return In(loc, rule), nil
 }
@@ -324,7 +328,7 @@ func invalid(id, reason string, cause error) error {
 //
 // Save returns an error matching [ErrInvalid] if e has no ID or Handler, an
 // unparsable Spec, an unknown Location, an invalid CatchUp, or, when it
-// reschedules, no occurrence after now.
+// reschedules, no occurrence after now or none before the year 2262.
 func (s *Scheduler) Save(ctx context.Context, e Entry) (Entry, error) {
 	if s.Store == nil {
 		return Entry{}, errs.New("tick: Save requires a Store")
@@ -354,6 +358,9 @@ func (s *Scheduler) Save(ctx context.Context, e Entry) (Entry, error) {
 			now := time.Now()
 			if e.NextRun = rule.Next(now); e.NextRun.IsZero() {
 				return Entry{}, invalid(e.ID, "no occurrence after now", nil)
+			}
+			if e.NextRun.After(maxInstant) {
+				return Entry{}, invalid(e.ID, "no occurrence before the year 2262", nil)
 			}
 		}
 		e.LastFired, e.NextRun = e.LastFired.UTC(), e.NextRun.UTC()

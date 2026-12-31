@@ -244,7 +244,7 @@ A running scheduler handles a change made through its own `Save`, `Pause` or `Re
 | --- | --- |
 | `30 16 * * MON-FRI` | Any cron expression or preset accepted by `Parse`, in `Location` |
 | `@every 15m` | `Every(15 * time.Minute)`, on the same UTC grid; at least a second |
-| `@once 2026-12-24T09:00:00+08:00` | `Once` at an RFC 3339 instant |
+| `@once 2026-12-24T09:00:00+08:00` | `Once` at an RFC 3339 instant, before the year 2262 |
 | `0 9 * * *; 30 16 * * *` | The union of the parts. An instant two parts share runs once |
 
 A spec that a user wrote can be passed on as it is: it has at most 4096 bytes and 64 parts, and none runs more often than once a second. Whether that is too often for your application is for you to check before `Save`.

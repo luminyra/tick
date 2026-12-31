@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -162,7 +163,7 @@ func TestParseSchedule(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range []string{"", ";", "@every", "@every 0s", "@every -1m", "@every 1ns", "@every 999ms", "@every soon", "@once", "@once tomorrow", "0 9 * *", "@hourly; @bogus", "@everyday"} {
+	for _, bad := range []string{"", ";", "@every", "@every 0s", "@every -1m", "@every 1ns", "@every 999ms", "@every soon", "@once", "@once tomorrow", "@once 2262-04-12T00:00:00Z", "0 9 * *", "@hourly; @bogus", "@everyday"} {
 		if _, err := ParseSchedule(bad); err == nil {
 			t.Errorf("ParseSchedule(%q) succeeded", bad)
 		}
@@ -181,6 +182,77 @@ func TestParseSchedule(t *testing.T) {
 
 // However dense a schedule is, and wherever it is dense, the latest instants
 // are found in a bounded number of steps.
+// A union for one goroutine returns what the shared one does, whichever way
+// the cursor goes, also where clocks change.
+func TestUnionCursor(t *testing.T) {
+	zones := []string{"UTC", "America/New_York", "Australia/Lord_Howe"}
+	specs := []string{
+		"*/7 * * * *; 30 2 * * *; 30 1 * * SUN",
+		"@every 11m; 0 0 31 2 *; 15,45 1-3 * * *",
+		"0 0 29 2 *; @once 2026-03-08T07:00:00Z; 0 */5 * * *",
+		"@once 2026-03-08T07:00:00Z; 0 0 31 2 *",
+	}
+	for _, zone := range zones {
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range specs {
+			rule, err := ParseSchedule(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor := In(loc, rule.(union).cursor())
+			rule = In(loc, rule)
+			random := rand.New(rand.NewPCG(1, 2))
+			for _, day := range []time.Time{
+				time.Date(2026, 3, 7, 12, 0, 0, 0, loc), time.Date(2026, 4, 4, 12, 0, 0, 0, loc),
+				time.Date(2026, 10, 3, 12, 0, 0, 0, loc), time.Date(2026, 10, 31, 12, 0, 0, 0, loc),
+			} {
+				at := day
+				for range 300 {
+					want, got := rule.Next(at), cursor.Next(at)
+					if !got.Equal(want) {
+						t.Fatalf("%s in %s after %v: %v, want %v", spec, zone, at, got, want)
+					}
+					if at = want; want.IsZero() || random.IntN(4) == 0 {
+						at = day.Add(time.Duration(random.Int64N(int64(48 * time.Hour))))
+					}
+				}
+			}
+		}
+	}
+}
+
+// Parts that never run cost their search once, not at each instant of the
+// others.
+func TestEntryScheduleSearchesOnce(t *testing.T) {
+	calls := 0
+	u := union{MustParse("* * * * * *"), scheduleFunc(func(time.Time) time.Time { calls++; return time.Time{} })}
+	cursor := u.cursor()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for range 10_000 {
+		at = cursor.Next(at)
+	}
+	if calls != 1 {
+		t.Errorf("%d searches", calls)
+	}
+	rule, err := entrySchedule(Entry{Spec: "* * 5-9 * * *" + strings.Repeat(";0 0 31 2,4,6,9,11 *", 63)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	started := time.Now()
+	due := dueInstants(func(after time.Time) fp.Option[time.Time] {
+		at := rule.Next(after)
+		return fp.OptionOf(at, !at.IsZero())
+	}, now.Add(-24*time.Hour), now, maxLimit+1)
+	if len(due) != maxLimit+1 || !due[maxLimit].Equal(time.Date(2026, 1, 1, 9, 59, 59, 0, time.UTC)) {
+		t.Errorf("%d instants, last %v", len(due), due[len(due)-1])
+	}
+	t.Logf("took %v", time.Since(started))
+}
+
 func TestDueInstantsDense(t *testing.T) {
 	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
